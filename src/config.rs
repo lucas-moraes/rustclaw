@@ -103,6 +103,10 @@ pub struct GlobalSettings {
     /// Empty (default) = `openai/whisper-large-v3` on DeepInfra.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stt_model: String,
+    /// Character budget for the `<project-memory>` block injected per turn.
+    /// `0` (default) = built-in default (2048).
+    #[serde(default, skip_serializing_if = "usize_is_zero")]
+    pub max_memory_chars: usize,
     /// When `true`, push-to-talk (`Ctrl+R` in the TUI) is enabled. Default
     /// `false` — voice is opt-in. Only meaningful with the `voice` feature.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -149,6 +153,7 @@ impl Default for GlobalSettings {
             task_timeout_secs: 0,
             stt_model: String::new(),
             voice_enabled: false,
+            max_memory_chars: 0,
         }
     }
 }
@@ -275,6 +280,9 @@ pub struct RuntimeConfig {
     pub cache_ttl: String,
     /// When `true`, push-to-talk (`Ctrl+R`) is enabled. Default `false`.
     pub voice_enabled: bool,
+    /// Character budget for the `<project-memory>` block injected per turn.
+    /// `0` = built-in default (2048).
+    pub max_memory_chars: usize,
 }
 
 impl Default for RuntimeConfig {
@@ -325,6 +333,7 @@ impl RuntimeConfig {
             stt_model: String::new(),
             voice_enabled: false,
             cache_ttl: String::new(),
+            max_memory_chars: 0,
         }
     }
 
@@ -402,6 +411,9 @@ impl RuntimeConfig {
         }
         if !settings.cache_ttl.is_empty() {
             cfg.cache_ttl = settings.cache_ttl.clone();
+        }
+        if settings.max_memory_chars != 0 {
+            cfg.max_memory_chars = settings.max_memory_chars;
         }
 
         // 4. Token from the global auth store for the resolved provider.
@@ -598,5 +610,32 @@ mod tests {
         };
         let cfg = RuntimeConfig::resolve(d.path(), &s, &AuthStore::default());
         assert!(cfg.cursor_agent);
+    }
+
+    #[test]
+    fn test_max_memory_chars_default_and_merge() {
+        let d = dir();
+        let cfg =
+            RuntimeConfig::resolve(d.path(), &GlobalSettings::default(), &AuthStore::default());
+        assert_eq!(cfg.max_memory_chars, 0, "sentinel = built-in default");
+
+        let s = GlobalSettings {
+            max_memory_chars: 4096,
+            ..Default::default()
+        };
+        let cfg = RuntimeConfig::resolve(d.path(), &s, &AuthStore::default());
+        assert_eq!(cfg.max_memory_chars, 4096);
+    }
+
+    #[test]
+    fn test_max_memory_chars_omitted_when_zero() {
+        let d = dir();
+        let p = d.path().join("config.json");
+        GlobalSettings::default().save_to(&p).unwrap();
+        let raw = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            !raw.contains("max_memory_chars"),
+            "0 must be skipped: {raw}"
+        );
     }
 }

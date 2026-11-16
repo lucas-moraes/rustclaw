@@ -540,6 +540,22 @@ impl SessionRuntime {
         s.compact_trigger_ratio = self.config.compact_trigger_ratio;
         s.summary_model = self.config.summary_model.clone();
         s.task_timeout_secs = self.config.task_timeout_secs;
+        s.max_memory_chars = self.config.max_memory_chars;
+        s.save().context("failed to persist config.json")?;
+        Ok(())
+    }
+
+    /// Sets the character budget for the `<project-memory>` block injected
+    /// per turn. `0` resets to the built-in default (2048). Persists to
+    /// `config.json`.
+    pub fn set_max_memory_chars(&mut self, n: usize) -> Result<()> {
+        anyhow::ensure!(
+            n == 0 || n >= 256,
+            "max_memory_chars must be 0 (default) or at least 256"
+        );
+        self.config.max_memory_chars = n;
+        let mut s = crate::config::GlobalSettings::load();
+        s.max_memory_chars = n;
         s.save().context("failed to persist config.json")?;
         Ok(())
     }

@@ -104,7 +104,17 @@ fn memory_block(store: &Arc<ProjectMemoryStore>, cwd: &Path, query: &str) -> Opt
             .map(|(f, rank)| (f.id, rank))
             .collect()
     };
-    let rendered = render_memory_ranked(&facts, query, MAX_MEMORY_CHARS, &ranks);
+    let budget = crate::config::GlobalSettings::load().max_memory_chars;
+    let rendered = render_memory_ranked(
+        &facts,
+        query,
+        if budget != 0 {
+            budget
+        } else {
+            MAX_MEMORY_CHARS
+        },
+        &ranks,
+    );
     if rendered.text.trim().is_empty() {
         None
     } else {

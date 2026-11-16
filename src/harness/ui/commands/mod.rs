@@ -101,7 +101,7 @@ pub async fn handle(
                     }
                 ));
                 out.push(
-                    "usage: /settings iterations <n> · context <n> · turn_timeout <secs> · compact_ratio <0.0-1.0> · summary_model <name|off> · fail_fast <on|off> · service_tier <tier|off> · reasoning_effort <low|medium|high|off> · stt_model <model> · compress_threshold <bytes|off> · task_timeout <secs|off>"
+                    "usage: /settings iterations <n> · context <n> · turn_timeout <secs> · compact_ratio <0.0-1.0> · summary_model <name|off> · fail_fast <on|off> · service_tier <tier|off> · reasoning_effort <low|medium|high|off> · stt_model <model> · compress_threshold <bytes|off> · task_timeout <secs|off> · memory_chars <chars|off>"
                         .to_string(),
                 );
             } else {
@@ -260,6 +260,28 @@ pub async fn handle(
                             ),
                         }
                     }
+                    Some("memory_chars") => {
+                        let v = parts.next().unwrap_or("");
+                        let n = if v == "off" {
+                            Some(0)
+                        } else {
+                            v.parse::<usize>().ok()
+                        };
+                        match n {
+                            Some(n) => match runtime.set_max_memory_chars(n) {
+                                Ok(()) => out.push(format!(
+                                    "settings · max_memory_chars = {}",
+                                    if n == 0 {
+                                        format!("{} (default)", crate::harness::project::memory::MAX_MEMORY_CHARS)
+                                    } else {
+                                        n.to_string()
+                                    }
+                                )),
+                                Err(e) => out.push(format!("[error] {}", e)),
+                            },
+                            None => out.push("usage: /settings memory_chars <chars|off>".to_string()),
+                        }
+                    }
                     Some("cache_ttl") => {
                         let v = parts.next().unwrap_or("");
                         if v.is_empty() {
@@ -276,7 +298,7 @@ pub async fn handle(
                         }
                     }
                     Some(other) => out.push(format!(
-                        "unknown setting: {} (iterations · context · turn_timeout · compact_ratio · summary_model · fail_fast · service_tier · reasoning_effort · stt_model · compress_threshold · cache_ttl)",
+                        "unknown setting: {} (iterations · context · turn_timeout · compact_ratio · summary_model · fail_fast · service_tier · reasoning_effort · stt_model · compress_threshold · cache_ttl · memory_chars)",
                         other
                     )),
                     None => {}

@@ -111,7 +111,11 @@ pub(super) fn memory_block_for<'a>(
         let rendered = crate::harness::project::memory::render_memory_ranked(
             &facts,
             &query,
-            crate::harness::project::memory::MAX_MEMORY_CHARS,
+            if rt.config.max_memory_chars != 0 {
+                rt.config.max_memory_chars
+            } else {
+                crate::harness::project::memory::MAX_MEMORY_CHARS
+            },
             &ranks,
         );
         // Bump usage for the facts that were actually injected (by id — the
