@@ -530,7 +530,7 @@ impl ProjectMemoryStore {
                 continue;
             }
             let sim = jaccard(&norm, &other_norm);
-            if sim > DEDUP_JACCARD_THRESHOLD || sim < 0.5 {
+            if !(0.5..=DEDUP_JACCARD_THRESHOLD).contains(&sim) {
                 continue;
             }
             if texts_contradict(&norm, &other_norm) {
