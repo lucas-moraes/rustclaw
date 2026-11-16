@@ -188,8 +188,8 @@ pub fn render_memory_ranked(
         let sb = score_fact_bm25(a, query, &now, ranks.get(&a.id).copied());
         sa.partial_cmp(&sb)
             .unwrap_or(std::cmp::Ordering::Equal)
-            // Deterministic tie-break: newer fact first.
-            .then(b.id.cmp(&a.id))
+            // Deterministic tie-break: lower id first (insertion order).
+            .then(a.id.cmp(&b.id))
     });
 
     let mut out = String::new();
