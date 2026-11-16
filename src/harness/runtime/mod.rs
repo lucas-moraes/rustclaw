@@ -167,11 +167,20 @@ impl SessionRuntime {
         {
             let store = project_memory.clone();
             let cwd = cwd.clone();
+            let db_path = db_path.to_path_buf();
             std::thread::Builder::new()
                 .name("memory-gc".into())
                 .spawn(move || {
                     if let Err(e) = store.maybe_auto_gc(&cwd, AUTO_GC_MIN_INTERVAL) {
                         tracing::warn!("memory auto-gc failed: {e}");
+                    }
+                    // Swarm memory TTL cleanup (cheap DELETE of stale rows).
+                    if let Ok(sm) = crate::harness::swarm::SharedMemory::open(&db_path, &cwd) {
+                        match sm.gc_expired(crate::harness::swarm::SharedMemory::TTL_DAYS) {
+                            Ok(0) => {}
+                            Ok(n) => tracing::info!("swarm memory TTL: removed {n} stale keys"),
+                            Err(e) => tracing::warn!("swarm memory TTL gc failed: {e}"),
+                        }
                     }
                 })
                 .ok();

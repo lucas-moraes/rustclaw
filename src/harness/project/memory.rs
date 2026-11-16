@@ -492,8 +492,13 @@ impl ProjectMemoryStore {
 
     /// Appends a curated fact to the project's memory (used by the `remember`
     /// tool). Inserts a row into the facts table with the given metadata.
+    /// Hard cap on active facts per project. When exceeded, the oldest
+    /// lowest-hit facts are archived to make room.
+    pub const MAX_ACTIVE_FACTS: usize = 500;
+
     pub fn append_fact(&self, cwd: &Path, text: &str, kind: &str, confidence: &str) -> Result<()> {
         self.ensure_facts(cwd)?;
+        self.enforce_fact_cap(cwd)?;
         let table = table_name(cwd, "facts");
         let now = chrono::Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -506,6 +511,42 @@ impl ProjectMemoryStore {
             params![text, kind, confidence, now],
         )
         .context("failed to append project memory fact")?;
+        Ok(())
+    }
+
+    /// Archives the oldest, least-used active facts until the active count
+    /// is below `MAX_ACTIVE_FACTS` (leaving room for the new one).
+    fn enforce_fact_cap(&self, cwd: &Path) -> Result<()> {
+        let table = table_name(cwd, "facts");
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let count: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE archived = 0"),
+                [],
+                |r| r.get(0),
+            )
+            .context("failed to count active facts")?;
+        if count < Self::MAX_ACTIVE_FACTS as i64 {
+            return Ok(());
+        }
+        let overflow = count - (Self::MAX_ACTIVE_FACTS as i64) + 1;
+        let n = conn
+            .execute(
+                &format!(
+                    "UPDATE {table} SET archived = 1 WHERE id IN (
+                        SELECT id FROM {table} WHERE archived = 0
+                        ORDER BY hit_count ASC, id ASC LIMIT ?1
+                    )"
+                ),
+                params![overflow],
+            )
+            .context("failed to enforce fact cap")?;
+        if n > 0 {
+            tracing::info!(
+                "fact cap: archived {n} facts (limit {})",
+                Self::MAX_ACTIVE_FACTS
+            );
+        }
         Ok(())
     }
 
@@ -1128,6 +1169,62 @@ mod tests {
         assert_eq!(active.len(), 2);
         // The newest of the pair is kept.
         assert!(active.iter().any(|f| f.text.contains("now")));
+    }
+
+    #[test]
+    fn test_fact_cap_archives_oldest_lowest_hits() {
+        let (d, s) = store();
+        // Insert MAX_ACTIVE_FACTS facts, then one more.
+        for i in 0..ProjectMemoryStore::MAX_ACTIVE_FACTS {
+            s.append_fact(d.path(), &format!("fact number {i}"), "fact", "inferred")
+                .unwrap();
+        }
+        let active = |s: &ProjectMemoryStore, d: &tempfile::TempDir| {
+            s.list_fact_rows(d.path())
+                .unwrap()
+                .into_iter()
+                .filter(|f| !f.archived)
+                .count()
+        };
+        assert_eq!(active(&s, &d), ProjectMemoryStore::MAX_ACTIVE_FACTS);
+        s.append_fact(d.path(), "the newest fact", "fact", "inferred")
+            .unwrap();
+        assert_eq!(
+            active(&s, &d),
+            ProjectMemoryStore::MAX_ACTIVE_FACTS,
+            "cap enforced: oldest lowest-hit archived"
+        );
+        // The newest fact is active.
+        assert!(s
+            .list_fact_rows(d.path())
+            .unwrap()
+            .iter()
+            .any(|f| f.text == "the newest fact" && !f.archived));
+    }
+
+    #[test]
+    fn test_swarm_ttl_gc_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let sm = crate::harness::swarm::SharedMemory::open(&dir.path().join("t.db"), dir.path())
+            .unwrap();
+        sm.set("old", "v", "a").unwrap();
+        // Backdate the row directly (guard dropped before further calls).
+        {
+            let conn = sm.conn_handle();
+            conn.execute(
+                &format!(
+                    "UPDATE {} SET updated_at = datetime('now', '-40 days') WHERE key = 'old'",
+                    sm.table_name()
+                ),
+                [],
+            )
+            .unwrap();
+        }
+        sm.set("fresh", "v", "a").unwrap();
+        let removed = sm.gc_expired(30).unwrap();
+        assert_eq!(removed, 1);
+        assert!(sm.get("old").unwrap().is_none());
+        assert!(sm.get("fresh").unwrap().is_some());
     }
 
     #[test]

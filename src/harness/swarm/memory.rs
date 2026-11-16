@@ -64,6 +64,27 @@ impl SharedMemory {
         Ok(())
     }
 
+    /// Maximum age (in days) for a swarm memory entry before it is
+    /// considered stale and eligible for TTL cleanup.
+    pub const TTL_DAYS: i64 = 30;
+
+    /// Deletes entries older than `ttl_days` (default 30). Returns the
+    /// number of removed keys. Called on session startup alongside the
+    /// project-memory auto GC.
+    pub fn gc_expired(&self, ttl_days: i64) -> Result<usize> {
+        let conn = self.conn.lock().expect("shared memory mutex poisoned");
+        let n = conn
+            .execute(
+                &format!(
+                    "DELETE FROM {} WHERE updated_at < datetime('now', ?1)",
+                    self.table
+                ),
+                params![format!("-{} days", ttl_days)],
+            )
+            .with_context(|| format!("failed to gc {}", self.table))?;
+        Ok(n)
+    }
+
     /// Writes `key` (insert or overwrite). Returns `true` when a previous
     /// value was replaced.
     pub fn set(&self, key: &str, value: &str, author: &str) -> Result<bool> {
@@ -140,6 +161,19 @@ impl SharedMemory {
             out.push(row.context("failed to decode entry")?);
         }
         Ok(out)
+    }
+
+    /// Test/inspection access to the underlying connection.
+    #[doc(hidden)]
+    #[cfg(test)]
+    pub fn conn_handle(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().expect("shared memory mutex poisoned")
+    }
+
+    /// The SQL table backing this shared memory instance.
+    #[cfg(test)]
+    pub fn table_name(&self) -> &str {
+        &self.table
     }
 
     /// Deletes `key`. Returns `true` when something was removed.
