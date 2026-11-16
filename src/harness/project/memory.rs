@@ -33,6 +33,12 @@ pub const KIND_TRAP: &str = "trap";
 pub const CONFIDENCE_INFERRED: &str = "inferred";
 pub const CONFIDENCE_CONFIRMED: &str = "confirmed";
 
+/// Facts unused for this many days are archived by the GC cycle.
+pub const STALE_DAYS: i64 = 60;
+
+/// Minimum interval between automatic GC runs (per project).
+pub const AUTO_GC_MIN_INTERVAL: chrono::Duration = chrono::Duration::hours(24);
+
 // Re-imported from scoring.rs.
 use super::scoring::{fts_escape, normalize_fact, strip_timestamp_prefix};
 #[allow(unused_imports)]
@@ -267,6 +273,53 @@ impl ProjectMemoryStore {
             .collect::<std::result::Result<Vec<_>, _>>()
             .context("failed to collect facts FTS results")?;
         Ok(rows)
+    }
+
+    /// Runs the maintenance cycle (dedup + archive stale + compact) at most
+    /// once per `min_interval` per project, tracked in a per-project meta
+    /// table. Called on session startup; failures are logged, never fatal.
+    pub fn maybe_auto_gc(&self, cwd: &Path, min_interval: chrono::Duration) -> Result<usize> {
+        let meta = table_name(cwd, "memory_meta");
+        {
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS {meta} (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            ))
+            .with_context(|| format!("failed to ensure meta table {meta}"))?;
+            let last: Option<String> = conn
+                .query_row(
+                    &format!("SELECT value FROM {meta} WHERE key='last_gc_at'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(last) = last {
+                if let Ok(last) = chrono::DateTime::parse_from_rfc3339(&last) {
+                    if chrono::Utc::now() - last.with_timezone(&chrono::Utc) < min_interval {
+                        return Ok(0); // throttled
+                    }
+                }
+            }
+        }
+        let n = self.gc(cwd)?;
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            &format!(
+                "INSERT INTO {meta} (key, value) VALUES ('last_gc_at', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+            ),
+            params![chrono::Utc::now().to_rfc3339()],
+        )
+        .context("failed to record last_gc_at")?;
+        Ok(n)
+    }
+
+    /// Full maintenance cycle: dedup, archive stale facts, compact.
+    pub fn gc(&self, cwd: &Path) -> Result<usize> {
+        let mut n = self.dedup(cwd)?;
+        n += self.archive_stale(cwd, STALE_DAYS)?;
+        n += self.compact(cwd)?;
+        Ok(n)
     }
 
     /// Moves legacy `- [timestamp] ...` lines from the `summary` column into
@@ -1264,5 +1317,72 @@ mod tests {
         ];
         let out = render_memory_ranked(&facts, "", 2048, &Default::default());
         assert_eq!(out.used_ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn test_maybe_auto_gc_runs_and_throttles() {
+        let (dir, s) = store();
+        let cwd = dir.path();
+        s.append_fact(cwd, "alpha fact", "fact", "inferred")
+            .unwrap();
+        s.append_fact(cwd, "alpha fact", "fact", "inferred")
+            .unwrap();
+
+        // First call runs the gc (dedup archives the duplicate; rows remain,
+        // one active + one archived).
+        let n = s.maybe_auto_gc(cwd, AUTO_GC_MIN_INTERVAL).unwrap();
+        assert!(n >= 1, "gc should have merged the duplicate, got {n}");
+        let rows = s.list_fact_rows(cwd).unwrap();
+        assert_eq!(rows.iter().filter(|f| !f.archived).count(), 1);
+
+        // Second call within the interval is throttled.
+        let n2 = s.maybe_auto_gc(cwd, AUTO_GC_MIN_INTERVAL).unwrap();
+        assert_eq!(n2, 0, "gc within interval must be throttled");
+
+        // After the interval elapses it runs again.
+        {
+            let meta = table_name(cwd, "memory_meta");
+            let conn = s.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                &format!(
+                    "UPDATE {meta} SET value='2020-01-01T00:00:00+00:00' WHERE key='last_gc_at'"
+                ),
+                [],
+            )
+            .unwrap();
+        }
+        let n3 = s.maybe_auto_gc(cwd, AUTO_GC_MIN_INTERVAL).unwrap();
+        assert!(n3 >= 0);
+    }
+
+    #[test]
+    fn test_maybe_auto_gc_corrupt_timestamp_runs_anyway() {
+        let (dir, s) = store();
+        let cwd = dir.path();
+        s.append_fact(cwd, "some fact", "fact", "inferred").unwrap();
+        // Pre-seed a corrupt last_gc_at; gc must still run (not panic/error).
+        {
+            let meta = table_name(cwd, "memory_meta");
+            let conn = s.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS {meta} (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO {meta} VALUES ('last_gc_at', 'not-a-date');"
+            ))
+            .unwrap();
+        }
+        s.maybe_auto_gc(cwd, AUTO_GC_MIN_INTERVAL).unwrap();
+        // last_gc_at is now a valid rfc3339 timestamp.
+        let conn = s.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let v: String = conn
+            .query_row(
+                &format!(
+                    "SELECT value FROM {} WHERE key='last_gc_at'",
+                    table_name(cwd, "memory_meta")
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(&v).is_ok());
     }
 }

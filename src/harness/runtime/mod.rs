@@ -4,6 +4,7 @@
 use crate::harness::agent::{build_system_prompt, AgentSpec};
 use crate::harness::event::{EventSender, HarnessEvent};
 use crate::harness::permission::PermissionEngine;
+use crate::harness::project::memory::AUTO_GC_MIN_INTERVAL;
 use crate::harness::project::{ProjectMemoryStore, ProjectProfiler};
 use crate::harness::provider::opencode_go::build_provider as build_provider_from;
 use crate::harness::provider::{HttpConfig, Provider};
@@ -159,6 +160,22 @@ impl SessionRuntime {
         let project_memory = Arc::new(
             ProjectMemoryStore::open(db_path).context("failed to open project memory store")?,
         );
+
+        // Automatic memory maintenance (dedup + archive stale + compact),
+        // throttled to at most once per day per project. Runs on a blocking
+        // thread so startup is never stalled; failures are logged, not fatal.
+        {
+            let store = project_memory.clone();
+            let cwd = cwd.clone();
+            std::thread::Builder::new()
+                .name("memory-gc".into())
+                .spawn(move || {
+                    if let Err(e) = store.maybe_auto_gc(&cwd, AUTO_GC_MIN_INTERVAL) {
+                        tracing::warn!("memory auto-gc failed: {e}");
+                    }
+                })
+                .ok();
+        }
 
         // Load persistent per-tool permission rules from the project config and
         // install a callback so "always allow" decisions are persisted too.
