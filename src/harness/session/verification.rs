@@ -433,6 +433,32 @@ fn is_diff_check(args: &[&str]) -> bool {
     check
 }
 
+/// Returns the list of dirty paths from `git status --porcelain` in `cwd`
+/// (empty when the tree is clean or `cwd` is not a git repository).
+///
+/// Used by the per-turn delivery gate to catch mutations the tracker cannot
+/// see (e.g. `sed -i`, `git commit` of untracked work) — it is advisory only
+/// and never blocks.
+pub fn working_tree_dirty(cwd: &std::path::Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .args(["status", "--porcelain=v1"])
+        .current_dir(cwd)
+        .output();
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let path = line.get(3..).unwrap_or("").trim();
+            (!path.is_empty()).then(|| path.to_string())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::verification_command;
@@ -648,5 +674,22 @@ mod tests {
         ] {
             assert!(!super::is_read_only_command(command), "{command}");
         }
+    }
+
+    #[test]
+    fn working_tree_dirty_reports_changes_and_tolerates_non_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(cwd)
+            .status()
+            .unwrap();
+        std::fs::write(cwd.join("a.txt"), "hi").unwrap();
+        let dirty = super::working_tree_dirty(cwd);
+        assert!(dirty.iter().any(|p| p.contains("a.txt")), "{dirty:?}");
+        // Non-repo: empty, no panic.
+        let other = tempfile::tempdir().unwrap();
+        assert!(super::working_tree_dirty(other.path()).is_empty());
     }
 }

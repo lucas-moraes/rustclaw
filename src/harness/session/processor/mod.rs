@@ -823,6 +823,33 @@ impl SessionProcessor {
                     } else {
                         final_text = text;
                     }
+                    // Per-turn working-tree check: catch mutations the tracker
+                    // cannot see (bash rewrites, commits of untracked work).
+                    if !report.pending() {
+                        let dirty =
+                            crate::harness::session::verification::working_tree_dirty(&session.cwd);
+                        if !dirty.is_empty() && verification_nudges < 2 {
+                            verification_nudges += 1;
+                            tracing::info!(
+                                "working tree dirty without tracked changes: nudging ({}/2, session={})",
+                                verification_nudges,
+                                session.id
+                            );
+                            let msg = Message::user(format!(
+                                "System note: the working tree has uncommitted changes not \
+                                 covered by a recorded verification (changed: {}). Run a \
+                                 verification (e.g. cargo test/check) and, in your final \
+                                 answer, state what was Implemented, how you Verified it \
+                                 (command + result), or mark it Pending.",
+                                dirty.join(", ")
+                            ));
+                            session.push_message(msg.clone());
+                            let sid = session.id.clone();
+                            let cwd = session.cwd.clone();
+                            self.persist(&sid, &cwd, &msg).await;
+                            continue 'turn;
+                        }
+                    }
                     break;
                 }
 
