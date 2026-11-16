@@ -1352,7 +1352,7 @@ mod tests {
             .unwrap();
         }
         let n3 = s.maybe_auto_gc(cwd, AUTO_GC_MIN_INTERVAL).unwrap();
-        assert!(n3 >= 0);
+        let _ = n3; // runs again after the interval; result count is irrelevant
     }
 
     #[test]
