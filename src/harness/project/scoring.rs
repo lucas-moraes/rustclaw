@@ -151,7 +151,14 @@ fn lexical_overlap(query: &str, text: &str) -> f64 {
 /// and bounded by `max_chars`. Only non-archived facts are considered.
 #[allow(dead_code)] // thin wrapper kept for tests / external callers
 pub fn render_memory(facts: &[MemoryFact], query: &str, max_chars: usize) -> String {
-    render_memory_ranked(facts, query, max_chars, &std::collections::HashMap::new())
+    render_memory_ranked(facts, query, max_chars, &std::collections::HashMap::new()).text
+}
+
+/// Result of rendering the memory block: the text plus the ids of the facts
+/// that were actually included (used for `bump_usage` — no substring guessing).
+pub struct RenderedMemory {
+    pub text: String,
+    pub used_ids: Vec<i64>,
 }
 
 /// Like `render_memory`, but boosts facts that matched an FTS5 full-text
@@ -162,7 +169,7 @@ pub fn render_memory_ranked(
     query: &str,
     max_chars: usize,
     ranks: &std::collections::HashMap<i64, f64>,
-) -> String {
+) -> RenderedMemory {
     let now = chrono::Utc::now();
     let mut active: Vec<&MemoryFact> = facts.iter().filter(|f| !f.archived).collect();
     active.sort_by(|a, b| {
@@ -172,16 +179,21 @@ pub fn render_memory_ranked(
     });
 
     let mut out = String::new();
+    let mut used_ids = Vec::new();
     let mut used = 0usize;
     for fact in active {
         let line = format!("- {}\n", fact.text);
-        if used + line.len() > max_chars && !out.is_empty() {
+        if used + line.len() > max_chars {
             break;
         }
         out.push_str(&line);
         used += line.len();
+        used_ids.push(fact.id);
     }
-    out
+    RenderedMemory {
+        text: out,
+        used_ids,
+    }
 }
 
 /// Normalizes a fact's text for dedup: strips the `- [timestamp] ` prefix,

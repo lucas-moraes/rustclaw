@@ -114,14 +114,12 @@ pub(super) fn memory_block_for<'a>(
             crate::harness::project::memory::MAX_MEMORY_CHARS,
             &ranks,
         );
-        // Bump usage for the facts that were actually injected.
-        if !rendered.is_empty() {
+        // Bump usage for the facts that were actually injected (by id — the
+        // rendered text may truncate or repeat substrings, so matching by
+        // content is unreliable).
+        if !rendered.text.is_empty() {
             let memory = rt.project_memory.clone();
-            let ids: Vec<i64> = facts
-                .iter()
-                .filter(|f| rendered.contains(&f.text))
-                .map(|f| f.id)
-                .collect();
+            let ids = rendered.used_ids;
             let _ = tokio::task::spawn_blocking(move || {
                 for id in ids {
                     let _ = memory.bump_usage(&cwd, id);
@@ -129,7 +127,7 @@ pub(super) fn memory_block_for<'a>(
             })
             .await;
         }
-        if rendered.trim().is_empty() {
+        if rendered.text.trim().is_empty() {
             return Ok(String::new());
         }
         // Current date, formatted once per day. Injected per-turn (not in the
@@ -138,7 +136,7 @@ pub(super) fn memory_block_for<'a>(
         Ok(format!(
             "{}\nCurrent date: {today}\n{}\n{}",
             crate::harness::project::memory::MEMORY_BLOCK_START,
-            rendered.trim_end(),
+            rendered.text.trim_end(),
             crate::harness::project::memory::MEMORY_BLOCK_END
         ))
     }

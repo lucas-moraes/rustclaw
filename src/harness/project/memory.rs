@@ -1224,4 +1224,45 @@ mod tests {
         let pos_unrelated = out.find("unrelated").unwrap();
         assert!(pos_match < pos_unrelated);
     }
+
+    #[test]
+    fn test_render_memory_ranked_used_ids_tracks_included_facts() {
+        let facts = vec![
+            fact(1, "fact one", 0, None, false),
+            fact(2, "fact two", 0, None, false),
+            fact(3, "fact three", 0, None, false),
+        ];
+        let out = render_memory_ranked(&facts, "", 12, &Default::default());
+        // Tiny budget fits only the first fact.
+        assert_eq!(out.used_ids, vec![1]);
+        assert!(out.text.contains("fact one"));
+    }
+
+    #[test]
+    fn test_render_memory_ranked_truncated_fact_gets_no_hit() {
+        // A fact whose text is longer than the whole budget is skipped
+        // entirely (never half-included), so it must not appear in used_ids.
+        let facts = vec![fact(
+            1,
+            "a very long fact that exceeds the budget",
+            0,
+            None,
+            false,
+        )];
+        let out = render_memory_ranked(&facts, "", 5, &Default::default());
+        assert!(out.used_ids.is_empty());
+        assert!(out.text.is_empty());
+    }
+
+    #[test]
+    fn test_render_memory_ranked_substring_fact_no_double_count() {
+        // fact 2's text is a substring of fact 1's; only facts actually
+        // rendered get ids (the old substring-based bump would count both).
+        let facts = vec![
+            fact(1, "use cargo test for the build", 0, None, false),
+            fact(2, "cargo test", 0, None, false),
+        ];
+        let out = render_memory_ranked(&facts, "", 2048, &Default::default());
+        assert_eq!(out.used_ids, vec![1, 2]);
+    }
 }

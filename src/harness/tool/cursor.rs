@@ -105,10 +105,10 @@ fn memory_block(store: &Arc<ProjectMemoryStore>, cwd: &Path, query: &str) -> Opt
             .collect()
     };
     let rendered = render_memory_ranked(&facts, query, MAX_MEMORY_CHARS, &ranks);
-    if rendered.trim().is_empty() {
+    if rendered.text.trim().is_empty() {
         None
     } else {
-        Some(rendered)
+        Some(rendered.text)
     }
 }
 
