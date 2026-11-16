@@ -62,6 +62,12 @@ const W_BM25: f64 = 0.35;
 const W_RECENCY: f64 = 0.4;
 const W_HITS: f64 = 0.3;
 const W_LEXICAL: f64 = 0.3;
+/// Weights when there is no query (empty turn text): lexical overlap is
+/// meaningless, so its weight is redistributed to recency/hits. Deterministic
+/// for a given DB state — no dependence on iteration order or time-of-day
+/// beyond the recency clock itself.
+const W_RECENCY_NO_QUERY: f64 = 0.6;
+const W_HITS_NO_QUERY: f64 = 0.4;
 /// Half-life (days) for recency decay.
 const RECENCY_HALF_LIFE_DAYS: f64 = 30.0;
 
@@ -91,6 +97,11 @@ pub fn score_fact(fact: &MemoryFact, query: &str, now: &chrono::DateTime<chrono:
     let hits = (fact.hit_count as f64).min(10.0) / 10.0;
 
     // Lexical overlap: fraction of query tokens present in the fact text.
+    // With no query, redistribute the lexical weight to recency/hits so the
+    // ranking stays deterministic and meaningful.
+    if query.trim().is_empty() {
+        return W_RECENCY_NO_QUERY * recency + W_HITS_NO_QUERY * hits;
+    }
     let lexical = lexical_overlap(query, &fact.text);
 
     W_RECENCY * recency + W_HITS * hits + W_LEXICAL * lexical
@@ -173,9 +184,12 @@ pub fn render_memory_ranked(
     let now = chrono::Utc::now();
     let mut active: Vec<&MemoryFact> = facts.iter().filter(|f| !f.archived).collect();
     active.sort_by(|a, b| {
-        score_fact_bm25(b, query, &now, ranks.get(&b.id).copied())
-            .partial_cmp(&score_fact_bm25(a, query, &now, ranks.get(&a.id).copied()))
+        let sa = score_fact_bm25(b, query, &now, ranks.get(&b.id).copied());
+        let sb = score_fact_bm25(a, query, &now, ranks.get(&a.id).copied());
+        sa.partial_cmp(&sb)
             .unwrap_or(std::cmp::Ordering::Equal)
+            // Deterministic tie-break: newer fact first.
+            .then(b.id.cmp(&a.id))
     });
 
     let mut out = String::new();
@@ -264,5 +278,58 @@ pub(crate) fn texts_contradict(a: &str, b: &str) -> bool {
     match (value(a), value(b)) {
         (Some((ka, va)), Some((kb, vb))) => ka == kb && va != vb,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fact(id: i64, text: &str, hits: i64, days_ago: i64) -> MemoryFact {
+        MemoryFact {
+            id,
+            text: text.to_string(),
+            kind: "fact".into(),
+            confidence: "inferred".into(),
+            hit_count: hits,
+            last_used: Some(
+                (chrono::Utc::now() - chrono::Duration::days(days_ago))
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string(),
+            ),
+            archived: false,
+        }
+    }
+
+    #[test]
+    fn test_no_query_ranking_is_deterministic_and_hits_aware() {
+        let now = chrono::Utc::now();
+        let hot = fact(1, "database port is 5432", 10, 1);
+        let cold = fact(2, "deploy uses docker compose", 0, 60);
+        let s_hot = score_fact_bm25(&hot, "", &now, None);
+        let s_cold = score_fact_bm25(&cold, "", &now, None);
+        assert!(s_hot > s_cold, "hits+recency win without query");
+        // Deterministic: same inputs, same score.
+        assert_eq!(
+            s_hot,
+            score_fact_bm25(&hot, "", &now, None),
+            "no-query score is stable"
+        );
+    }
+
+    #[test]
+    fn test_no_query_ignores_lexical() {
+        let now = chrono::Utc::now();
+        let a = fact(1, "database port is 5432", 5, 1);
+        let b = fact(2, "database port is 5432", 5, 1);
+        // With a query, lexical overlap changes the score; without, it can't.
+        assert_ne!(
+            score_fact_bm25(&a, "database", &now, None),
+            score_fact_bm25(&a, "", &now, None)
+        );
+        assert_eq!(
+            score_fact_bm25(&a, "", &now, None),
+            score_fact_bm25(&b, "", &now, None)
+        );
     }
 }
