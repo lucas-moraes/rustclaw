@@ -40,7 +40,9 @@ pub const STALE_DAYS: i64 = 60;
 pub const AUTO_GC_MIN_INTERVAL: chrono::Duration = chrono::Duration::hours(24);
 
 // Re-imported from scoring.rs.
-use super::scoring::{fts_escape, normalize_fact, strip_timestamp_prefix};
+use super::scoring::{
+    fts_escape, jaccard, normalize_fact, strip_timestamp_prefix, DEDUP_JACCARD_THRESHOLD,
+};
 #[allow(unused_imports)]
 pub use super::scoring::{
     is_memory_block, render_memory, render_memory_ranked, score_fact, score_fact_bm25,
@@ -626,6 +628,7 @@ impl ProjectMemoryStore {
     /// facts merged (archived as duplicates).
     pub fn dedup(&self, cwd: &Path) -> Result<usize> {
         let facts = self.list_fact_rows(cwd)?;
+        // Exact-normalized groups first (cheap), then fuzzy Jaccard pass.
         let mut by_norm: std::collections::HashMap<String, Vec<MemoryFact>> =
             std::collections::HashMap::new();
         for f in &facts {
@@ -659,6 +662,48 @@ impl ProjectMemoryStore {
                     params![total_hits, keep.id],
                 )
                 .context("failed to sum fact hit counts")?;
+            }
+        }
+        // Fuzzy pass: near-duplicates (Jaccard >= threshold) that survived the
+        // exact pass. O(n²) over active facts, but n is small (hundreds) and
+        // this runs at most once a day.
+        let active: Vec<MemoryFact> = self
+            .list_fact_rows(cwd)?
+            .into_iter()
+            .filter(|f| !f.archived)
+            .collect();
+        let mut archived_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut norm_cache: Vec<(i64, String, usize)> = active
+            .iter()
+            .map(|f| {
+                let n = normalize_fact(&f.text);
+                (f.id, n.clone(), n.split_whitespace().count())
+            })
+            .collect();
+        // Sort by id descending so the newest fact is kept.
+        norm_cache.sort_by_key(|(id, _, _)| std::cmp::Reverse(*id));
+        for i in 0..norm_cache.len() {
+            if archived_ids.contains(&norm_cache[i].0) {
+                continue;
+            }
+            for j in (i + 1)..norm_cache.len() {
+                if archived_ids.contains(&norm_cache[j].0) {
+                    continue;
+                }
+                let (_, na, la) = &norm_cache[i];
+                let (_, nb, lb) = &norm_cache[j];
+                // Cheap pre-filter: word-count ratio below threshold implies
+                // Jaccard below threshold.
+                let ratio = *la.min(lb) as f64 / (*la.max(lb) as f64).max(1.0);
+                if ratio < DEDUP_JACCARD_THRESHOLD {
+                    continue;
+                }
+                if jaccard(na, nb) >= DEDUP_JACCARD_THRESHOLD {
+                    let dup_id = norm_cache[j].0;
+                    self.set_archived(cwd, dup_id, true)?;
+                    archived_ids.insert(dup_id);
+                    merged += 1;
+                }
             }
         }
         Ok(merged)
@@ -1018,6 +1063,60 @@ mod tests {
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].hit_count, 1);
         assert_eq!(facts.iter().filter(|f| f.archived).count(), 1);
+    }
+
+    #[test]
+    fn test_dedup_jaccard_near_duplicates() {
+        let (d, s) = store();
+        s.append_fact(
+            d.path(),
+            "deploy uses cargo build --release before upload",
+            "fact",
+            "inferred",
+        )
+        .unwrap();
+        s.append_fact(
+            d.path(),
+            "deploy uses cargo build --release before upload now",
+            "fact",
+            "inferred",
+        )
+        .unwrap();
+        // Distinct fact must survive.
+        s.append_fact(d.path(), "database port is 5432", "fact", "inferred")
+            .unwrap();
+        let merged = s.dedup(d.path()).unwrap();
+        assert_eq!(merged, 1, "near-duplicate pair merges once");
+        let active: Vec<_> = s
+            .list_fact_rows(d.path())
+            .unwrap()
+            .into_iter()
+            .filter(|f| !f.archived)
+            .collect();
+        assert_eq!(active.len(), 2);
+        // The newest of the pair is kept.
+        assert!(active.iter().any(|f| f.text.contains("now")));
+    }
+
+    #[test]
+    fn test_dedup_jaccard_below_threshold_kept() {
+        let (d, s) = store();
+        s.append_fact(
+            d.path(),
+            "deploy uses cargo build --release before upload",
+            "fact",
+            "inferred",
+        )
+        .unwrap();
+        s.append_fact(
+            d.path(),
+            "deploy uses docker compose up for local tests",
+            "fact",
+            "inferred",
+        )
+        .unwrap();
+        let merged = s.dedup(d.path()).unwrap();
+        assert_eq!(merged, 0, "different facts are not merged");
     }
 
     #[test]

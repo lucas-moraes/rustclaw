@@ -217,3 +217,22 @@ pub(crate) fn strip_timestamp_prefix(text: &str) -> String {
     }
     trimmed.to_string()
 }
+
+/// Jaccard similarity between two normalized fact texts (word-set overlap).
+/// 1.0 = identical, 0.0 = disjoint.
+pub(crate) fn jaccard(a: &str, b: &str) -> f64 {
+    let sa: std::collections::HashSet<&str> = a.split_whitespace().collect();
+    let sb: std::collections::HashSet<&str> = b.split_whitespace().collect();
+    if sa.is_empty() && sb.is_empty() {
+        return 1.0;
+    }
+    let inter = sa.intersection(&sb).count();
+    let union = sa.len() + sb.len() - inter;
+    if union == 0 {
+        return 0.0;
+    }
+    inter as f64 / union as f64
+}
+
+/// Similarity threshold above which two facts are considered duplicates.
+pub(crate) const DEDUP_JACCARD_THRESHOLD: f64 = 0.8;
