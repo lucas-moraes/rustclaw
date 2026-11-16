@@ -41,7 +41,8 @@ pub const AUTO_GC_MIN_INTERVAL: chrono::Duration = chrono::Duration::hours(24);
 
 // Re-imported from scoring.rs.
 use super::scoring::{
-    fts_escape, jaccard, normalize_fact, strip_timestamp_prefix, DEDUP_JACCARD_THRESHOLD,
+    fts_escape, jaccard, normalize_fact, strip_timestamp_prefix, texts_contradict,
+    DEDUP_JACCARD_THRESHOLD,
 };
 #[allow(unused_imports)]
 pub use super::scoring::{
@@ -506,6 +507,37 @@ impl ProjectMemoryStore {
         )
         .context("failed to append project memory fact")?;
         Ok(())
+    }
+
+    /// Returns active facts that likely contradict `fact` (same subject,
+    /// opposite value). Heuristic: high Jaccard overlap (>= 0.5) but not a
+    /// duplicate, with a negation/antonym flip between the two texts.
+    pub fn find_contradictions(&self, cwd: &Path, fact: &str) -> Result<Vec<String>> {
+        let norm = normalize_fact(fact);
+        let norm_words = norm.split_whitespace().count();
+        let mut out = Vec::new();
+        for f in self.list_fact_rows(cwd)? {
+            if f.archived {
+                continue;
+            }
+            let other = strip_timestamp_prefix(&f.text);
+            let other_norm = normalize_fact(&other);
+            let other_words = other_norm.split_whitespace().count();
+            let ratio = (norm_words.min(other_words) as f64
+                / (norm_words.max(other_words) as f64).max(1.0))
+            .max(0.0);
+            if ratio < 0.5 {
+                continue;
+            }
+            let sim = jaccard(&norm, &other_norm);
+            if sim > DEDUP_JACCARD_THRESHOLD || sim < 0.5 {
+                continue;
+            }
+            if texts_contradict(&norm, &other_norm) {
+                out.push(other);
+            }
+        }
+        Ok(out)
     }
 
     /// Appends curated content to the summary (legacy path, kept for
@@ -1096,6 +1128,44 @@ mod tests {
         assert_eq!(active.len(), 2);
         // The newest of the pair is kept.
         assert!(active.iter().any(|f| f.text.contains("now")));
+    }
+
+    #[test]
+    fn test_find_contradictions_negation() {
+        let (d, s) = store();
+        s.append_fact(
+            d.path(),
+            "the build is not deterministic",
+            "fact",
+            "inferred",
+        )
+        .unwrap();
+        let hits = s
+            .find_contradictions(d.path(), "the build is deterministic")
+            .unwrap();
+        assert_eq!(hits.len(), 1, "negation flip detected: {hits:?}");
+    }
+
+    #[test]
+    fn test_find_contradictions_value_change() {
+        let (d, s) = store();
+        s.append_fact(d.path(), "database port is 5432", "fact", "inferred")
+            .unwrap();
+        let hits = s
+            .find_contradictions(d.path(), "database port is 3306")
+            .unwrap();
+        assert_eq!(hits.len(), 1, "value change detected: {hits:?}");
+    }
+
+    #[test]
+    fn test_find_contradictions_unrelated_not_flagged() {
+        let (d, s) = store();
+        s.append_fact(d.path(), "database port is 5432", "fact", "inferred")
+            .unwrap();
+        let hits = s
+            .find_contradictions(d.path(), "deploy uses docker compose")
+            .unwrap();
+        assert!(hits.is_empty());
     }
 
     #[test]

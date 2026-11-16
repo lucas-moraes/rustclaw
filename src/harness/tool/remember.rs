@@ -81,15 +81,26 @@ crítico sobre o projeto no banco SQLite para uso em sessões futuras."
         let now = chrono::Utc::now().format("%Y-%m-%d %H:%M").to_string();
         let line = format!("- [{}] {}", now, fact);
         let cwd = ctx.cwd.path().to_path_buf();
-        tokio::task::spawn_blocking(move || store.append_fact(&cwd, &line, &kind, &confidence))
-            .await
-            .map_err(|e| format!("join error: {e}"))?
-            .map_err(|e| format!("failed to persist project memory: {}", e))?;
+        let fact_owned = fact.to_string();
+        let (contradictions, res) = tokio::task::spawn_blocking(move || {
+            let c = store
+                .find_contradictions(&cwd, &fact_owned)
+                .unwrap_or_default();
+            let r = store.append_fact(&cwd, &line, &kind, &confidence);
+            (c, r)
+        })
+        .await
+        .map_err(|e| format!("join error: {e}"))?;
+        res.map_err(|e| format!("failed to persist project memory: {}", e))?;
 
-        Ok(ToolResult::simple(
-            "remember",
-            format!("Memorizado: {}", fact),
-        ))
+        let mut msg = format!("Memorizado: {}", fact);
+        if !contradictions.is_empty() {
+            msg.push_str(&format!(
+                "\n[atenção] possíveis contradições com facts existentes:\n - {}",
+                contradictions.join("\n - ")
+            ));
+        }
+        Ok(ToolResult::simple("remember", msg))
     }
 }
 

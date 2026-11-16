@@ -236,3 +236,33 @@ pub(crate) fn jaccard(a: &str, b: &str) -> f64 {
 
 /// Similarity threshold above which two facts are considered duplicates.
 pub(crate) const DEDUP_JACCARD_THRESHOLD: f64 = 0.8;
+
+/// Heuristic contradiction check: two similar texts disagree if one contains
+/// a negation marker the other lacks, or they assert different values for the
+/// same key ("port is 5432" vs "port is 3306").
+pub(crate) fn texts_contradict(a: &str, b: &str) -> bool {
+    const NEGATIONS: [&str; 6] = ["not ", "não ", "never ", "nunca ", "no ", "sem "];
+    let a_has = |n: &[&str]| n.iter().any(|m| a.contains(m));
+    let b_has = |n: &[&str]| n.iter().any(|m| b.contains(m));
+    if a_has(&NEGATIONS) != b_has(&NEGATIONS) {
+        return true;
+    }
+    // Same key, different value: "X is N" vs "X is M" with N != M.
+    let value = |t: &str| -> Option<(String, String)> {
+        let lower = t.to_lowercase();
+        for marker in [" is ", " = ", " on ", " at "] {
+            if let Some(pos) = lower.find(marker) {
+                let key = lower[..pos].trim().to_string();
+                let val = lower[pos + marker.len()..].trim().to_string();
+                if !key.is_empty() && !val.is_empty() {
+                    return Some((key, val));
+                }
+            }
+        }
+        None
+    };
+    match (value(a), value(b)) {
+        (Some((ka, va)), Some((kb, vb))) => ka == kb && va != vb,
+        _ => false,
+    }
+}
