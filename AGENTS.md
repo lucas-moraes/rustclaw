@@ -359,8 +359,9 @@ impl Tool for MyTool {
 
 ### Agents
 - Builtins em `agent/builtin.rs`: `build`, `reason`, `chat-free`, `cursor`,
-  `cursor_plan`. `plan`/`explore`/`general` são **aliases legados** de `reason`
+  `cursor_plan`, `explore`. `plan`/`general` são **aliases legados** de `reason`
   (`find_builtin` em `agent/mod.rs`); não recriar como agentes separados.
+  `explore` é um agente próprio (read-only + execução, ver abaixo).
 - `reason` e `chat-free` usam `BUILD_TOOLS_NO_WRITE` (tudo do `build` menos
   `write`/`edit`). `reason` tem planejar como tarefa principal: a resposta final
   **é** o plano (prosa, passos ordenados nomeando arquivos); `todo_write` é só
@@ -376,6 +377,23 @@ impl Tool for MyTool {
   reportado pelo `/doctor` (`KNOWN_DEPS` em `deps.rs`). Refs são efêmeros.
 - `tool::task` dispara subagent via `runtime::TaskRunner` (child session isolada);
   concorrência total limitada por `runtime/scheduler.rs`
+
+### Tiered routing (`tiered_routing` / `tiered_cheap_model`)
+- Toggle de **sistema** (não por projeto): quando `tiered_routing` está on **e**
+  `tiered_cheap_model` não está vazio, os modos read-only (`reason`,
+  `chat-free`, `explore`) são servidos pelo modelo barato; `build` (e qualquer
+  agente com write) permanece no modelo principal.
+- Implementação: branch em `resolve_agent` (`runtime/mod.rs`) injeta
+  `spec.model = Some(tiered_cheap_model)` — toolsets, prompts e delivery gate
+  ficam inalterados. Kill-switch: modelo vazio desabilita mesmo com o toggle on.
+- O agente `explore` (`EXPLORE_TOOLS` em `agent/builtin.rs`) é o agente barato
+  dedicado: leitura (read/glob/grep/tree/ast_search/semantic_search/diagnostics),
+  execução (bash/jobs), web (web_search/fetch_webpage) e git
+  (git_status/git_diff/git_log) — **sem** write/edit/checkpoint/task.
+- O delivery gate vale para o agente barato: bash mutante dispara a System note
+  de verificação (teste de contrato em `session/processor/tests.rs`).
+- Setters: `set_tiered_routing` / `set_tiered_cheap_model` (`runtime/mod.rs`),
+  persistem em `config.json`; toggle exposto na UI de settings (F3).
 
 ### Cursor delegation (`cursor_agent` / `cursor_plan` toggles)
 - Dois toggles **independentes**:

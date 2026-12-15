@@ -35,7 +35,8 @@ struct BatchEntry {
 }
 
 /// Validates an agent name against the builtin registry and returns its
-/// canonical name. Aliases (plan/explore/general) resolve to `reason`.
+/// canonical name. Legacy aliases (plan/general) resolve to `reason`;
+/// `explore` is its own builtin (cheap-model read-only agent).
 fn canonical_agent(raw: &str) -> Result<String, String> {
     match find_builtin(raw) {
         Some(spec) => Ok(spec.name),
@@ -549,7 +550,7 @@ mod tests {
         let (ctx, _tx, _rx) = ctx_with(echo.clone() as Arc<dyn SubagentRunner>);
         let result = TaskTool
             .execute(
-                json!({"description": "d", "prompt": "p", "agent": "explore"}),
+                json!({"description": "d", "prompt": "p", "agent": "plan"}),
                 &ctx,
             )
             .await

@@ -22,8 +22,8 @@ use tokio::sync::mpsc;
 use super::pickers::persist_custom_model;
 #[allow(unused_imports)]
 use super::pickers_state::{
-    AuthPickerState, AuthPromptState, ModelPickerState, ResumePickerState, SearchState,
-    SkillPickerState, ThemePickerState,
+    AuthPickerState, AuthPromptState, ModelPickerState, ModelTarget, ResumePickerState,
+    SearchState, SkillPickerState, ThemePickerState,
 };
 use super::undo::copy_to_clipboard;
 use super::MODES;
@@ -261,6 +261,9 @@ pub enum CursorModelTarget {
     Build,
     /// `cursor_plan_model` — the plan-mode model.
     Plan,
+    /// `tiered_cheap_model` — the cheap model used by read-only agents when
+    /// tiered routing is on.
+    TieredCheap,
 }
 
 impl CursorModelTarget {
@@ -269,6 +272,7 @@ impl CursorModelTarget {
         match self {
             CursorModelTarget::Build => "cursor_model",
             CursorModelTarget::Plan => "cursor_plan_model",
+            CursorModelTarget::TieredCheap => "tiered_cheap_model",
         }
     }
 }
@@ -637,33 +641,66 @@ impl App {
     }
 
     /// Opens the model picker directly at the model stage for the current
-    /// provider (used by `/model`), pre-selecting the active model. The
-    /// provider is kept as-is; only the model selection is shown.
-    pub fn open_model_picker_for_current(&mut self) {
+    /// provider (used by `/model` and `/model cheap`), pre-selecting the
+    /// active model. The provider is kept as-is; only the model selection is
+    /// shown.
+    pub fn open_model_picker_for_current(&mut self, target: ModelTarget) {
         if self.running {
             self.add_system("[busy] cannot switch model while a turn is running");
             return;
         }
         self.autocomplete = None;
         let provider = self.runtime.config.provider.clone();
-        let mut picker = ModelPickerState::new();
+        let mut picker = ModelPickerState::with_target(target);
         picker.provider = provider;
         picker.stage_models = true;
         // Pre-select the active model when it is in the provider's list.
-        let current = self.runtime.config.model.clone();
+        let current = match target {
+            ModelTarget::Main => self.runtime.config.model.clone(),
+            ModelTarget::Cheap => self.runtime.config.tiered_cheap_model.clone(),
+        };
         if let Some(idx) = picker.items().iter().position(|m| m == &current) {
             picker.selected = idx;
         }
         self.model_picker = Some(picker);
     }
 
+    /// Opens the model picker at the target stage (main vs cheap), used by
+    /// `/model` with no argument.
+    pub fn open_model_picker(&mut self) {
+        if self.running {
+            self.add_system("[busy] cannot switch model while a turn is running");
+            return;
+        }
+        self.autocomplete = None;
+        self.model_picker = Some(ModelPickerState::new_with_target_stage());
+    }
+
     /// Applies a provider/model selection and closes the picker.
-    pub fn apply_model_choice(&mut self, provider: &str, model: &str) -> Result<()> {
+    ///
+    /// `target` selects which slot the model is saved to: the main model
+    /// (`switch_model`, persisted in config.json) or the tiered-routing cheap
+    /// model (`set_tiered_cheap_model`). Callers that have a picker open
+    /// should pass its `target` field; command-line callers pass the target
+    /// they parsed (or `Main` for the legacy `/model <name>` form).
+    pub fn apply_model_choice(
+        &mut self,
+        provider: &str,
+        model: &str,
+        target: ModelTarget,
+    ) -> Result<()> {
         // Persist free-form ("custom…") models in the user store so they show
         // up in the picker next time. Best effort: a failure here must not
         // block the switch itself.
         if let Err(e) = persist_custom_model(provider, model) {
             tracing::warn!("failed to persist custom model: {}", e);
+        }
+        if target == ModelTarget::Cheap {
+            match self.runtime.set_tiered_cheap_model(model) {
+                Ok(()) => self.add_system(&format!("cheap model → {}", model)),
+                Err(e) => self.add_system(&format!("[error] cheap model switch failed: {}", e)),
+            }
+            return Ok(());
         }
         match self.runtime.switch_model(provider, model) {
             Ok(()) => {

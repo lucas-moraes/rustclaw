@@ -448,6 +448,67 @@ Then use the read tool to read src/main.rs. Report what tools you used.";
         assert_eq!(rt.resolve_agent("build").name, "build");
     }
 
+    /// Tiered routing: read-only modes get the cheap model injected; `build`
+    /// keeps the main model. Toggle off or empty model = no change.
+    #[test]
+    fn test_tiered_routing_model_injection() {
+        let cheap = "claude-haiku-test".to_string();
+        let mut base = crate::config::RuntimeConfig {
+            model: "main-model".to_string(),
+            provider: "deepinfra".to_string(),
+            base_url: "https://api.deepinfra.com/v1/openai".to_string(),
+            api_key: "k".to_string(),
+            ..Default::default()
+        };
+
+        // Toggle off → no model injected.
+        let rt = tiered_test_runtime(&base);
+        assert_eq!(rt.resolve_agent("reason").model.as_deref(), None);
+        assert_eq!(rt.resolve_agent("explore").model.as_deref(), None);
+
+        // Toggle on but no cheap model → no change (kill-switch).
+        base.tiered_routing = true;
+        let rt = tiered_test_runtime(&base);
+        assert_eq!(rt.resolve_agent("reason").model.as_deref(), None);
+
+        // Toggle on + cheap model → read-only modes get it, build doesn't.
+        base.tiered_cheap_model = cheap.clone();
+        let rt = tiered_test_runtime(&base);
+        for mode in ["reason", "chat-free", "explore"] {
+            assert_eq!(
+                rt.resolve_agent(mode).model.as_deref(),
+                Some(cheap.as_str()),
+                "{mode} must use the cheap model"
+            );
+        }
+        assert_eq!(rt.resolve_agent("build").model.as_deref(), None);
+        // Toolsets/prompts unchanged: explore still has bash, no write.
+        let explore = rt.resolve_agent("explore");
+        assert!(explore.allows_tool("bash"));
+        assert!(!explore.allows_tool("write"));
+    }
+
+    /// Minimal runtime for `resolve_agent` tests (no session I/O needed).
+    fn tiered_test_runtime(config: &crate::config::RuntimeConfig) -> SessionRuntime {
+        let dir = tempfile::tempdir().unwrap();
+        let http = HttpConfig {
+            client: crate::harness::provider::build_http_client(),
+            base_url: "https://api.deepinfra.com/v1/openai".to_string(),
+            api_key: "k".to_string(),
+        };
+        let provider = build_provider_from("deepinfra", http, false, "").unwrap();
+        SessionRuntime::new_in(
+            dir.path(),
+            provider,
+            crate::harness::runtime::build_default_registry(),
+            config.clone(),
+            &dir.path().join("test.db"),
+            Arc::new(crate::harness::permission::PermissionEngine::default()),
+            Arc::new(AllowAsker),
+            Arc::new(NoUserAsker),
+        )
+        .unwrap()
+    }
     #[tokio::test]
     async fn test_session_ops_use_project_root_not_process_cwd() {
         // The runtime's session operations must be scoped to its `project_root`,

@@ -141,6 +141,16 @@ pub(crate) fn settings_rows(c: &crate::config::RuntimeConfig) -> Vec<(String, St
             },
             false,
         ),
+        ("tiered_routing".into(), on_off(c.tiered_routing), true),
+        (
+            "tiered_cheap_model".into(),
+            if c.tiered_cheap_model.is_empty() {
+                "(empty = off)".into()
+            } else {
+                c.tiered_cheap_model.clone()
+            },
+            false,
+        ),
     ]
 }
 
@@ -403,6 +413,9 @@ fn draw_cursor_model(frame: &mut Frame, t: &Theme, area: Rect, view: CursorModel
     let title = match target {
         crate::harness::ui::tui::app::state::CursorModelTarget::Build => " cursor model ",
         crate::harness::ui::tui::app::state::CursorModelTarget::Plan => " cursor plan model ",
+        crate::harness::ui::tui::app::state::CursorModelTarget::TieredCheap => {
+            " tiered cheap model "
+        }
     };
     let block = Block::default()
         .borders(Borders::ALL)

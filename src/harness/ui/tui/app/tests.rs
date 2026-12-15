@@ -721,7 +721,7 @@ mod model_picker_tests {
         assert_eq!(provider, "opencode-go");
         assert_eq!(model, "deepseek-v4-flash");
 
-        app.open_model_picker_for_current();
+        app.open_model_picker_for_current(ModelTarget::Main);
 
         let picker = app.model_picker.as_ref().expect("picker should open");
         // Directly at the model stage, keeping the current provider.
@@ -740,8 +740,54 @@ mod model_picker_tests {
     fn test_open_model_picker_for_current_busy_does_not_open() {
         let mut app = App::inline_for_tests("");
         app.running = true;
-        app.open_model_picker_for_current();
+        app.open_model_picker_for_current(ModelTarget::Main);
         assert!(app.model_picker.is_none());
+    }
+
+    /// Regression: the picker used to be closed (`app.model_picker = None`)
+    /// before `apply_model_choice` read its `target`, so every choice — even
+    /// "cheap model (tiered)" — fell back to `ModelTarget::Main` and overwrote
+    /// the main model. The target must be captured before closing and applied
+    /// to the right slot.
+    #[test]
+    fn test_apply_model_choice_cheap_target_sets_tiered_model() {
+        let mut app = App::inline_for_tests("");
+        let main_before = app.runtime.config.model.clone();
+        let tiered_before = app.runtime.config.tiered_cheap_model.clone();
+
+        app.apply_model_choice("deepinfra", "test/cheap-model", ModelTarget::Cheap)
+            .unwrap();
+
+        assert_eq!(
+            app.runtime.config.tiered_cheap_model, "test/cheap-model",
+            "cheap target must set tiered_cheap_model"
+        );
+        assert_eq!(
+            app.runtime.config.model, main_before,
+            "cheap target must not touch the main model"
+        );
+        assert_ne!(
+            app.runtime.config.tiered_cheap_model, tiered_before,
+            "tiered_cheap_model should have changed"
+        );
+    }
+
+    #[test]
+    fn test_apply_model_choice_main_target_sets_main_model() {
+        let mut app = App::inline_for_tests("");
+        let tiered_before = app.runtime.config.tiered_cheap_model.clone();
+
+        app.apply_model_choice("deepinfra", "test/main-model", ModelTarget::Main)
+            .unwrap();
+
+        assert_eq!(
+            app.runtime.config.model, "test/main-model",
+            "main target must set the main model"
+        );
+        assert_eq!(
+            app.runtime.config.tiered_cheap_model, tiered_before,
+            "main target must not touch tiered_cheap_model"
+        );
     }
 }
 
@@ -761,7 +807,7 @@ mod mouse_scroll_tests {
     #[test]
     fn test_mouse_scroll_rolls_model_picker_not_transcript() {
         let mut app = App::inline_for_tests("");
-        app.open_model_picker_for_current();
+        app.open_model_picker_for_current(ModelTarget::Main);
         let picker = app.model_picker.as_mut().unwrap();
         picker.scroll_offset = 0;
         app.scroll = 10;

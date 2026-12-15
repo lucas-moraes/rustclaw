@@ -160,6 +160,34 @@ pub struct ModelPickerState {
     pub add_provider: Option<AddProviderForm>,
     /// First visible row index in the scrollable list.
     pub scroll_offset: usize,
+    /// Which setting this picker applies to (main model or tiered cheap
+    /// model).
+    pub target: ModelTarget,
+    /// When `true`, the picker is at the target-selection stage (main vs
+    /// cheap) shown before provider/model selection. `/model` starts here;
+    /// `/model cheap` skips straight to the provider stage with the cheap
+    /// target pre-selected.
+    pub stage_target: bool,
+}
+
+/// Which model setting a model-picker session edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelTarget {
+    /// The main (build) model — `/model`.
+    Main,
+    /// The cheap model used by read-only agents when tiered routing is on —
+    /// `/model cheap`.
+    Cheap,
+}
+
+impl ModelTarget {
+    /// Human-readable label for the target stage.
+    pub fn title(self) -> &'static str {
+        match self {
+            ModelTarget::Main => "main model",
+            ModelTarget::Cheap => "cheap model (tiered)",
+        }
+    }
 }
 
 /// Multi-field form for adding a user-defined provider via the picker.
@@ -182,6 +210,10 @@ impl AddProviderForm {
 
 impl ModelPickerState {
     pub fn new() -> Self {
+        Self::with_target(ModelTarget::Main)
+    }
+
+    pub fn with_target(target: ModelTarget) -> Self {
         Self {
             stage_models: false,
             selected: 0,
@@ -189,11 +221,39 @@ impl ModelPickerState {
             custom_input: None,
             add_provider: None,
             scroll_offset: 0,
+            target,
+            stage_target: false,
         }
+    }
+
+    /// Picker opened by `/model`: starts at the target stage (main vs cheap).
+    pub fn new_with_target_stage() -> Self {
+        let mut p = Self::new();
+        p.stage_target = true;
+        p
+    }
+
+    /// Items shown at the target stage.
+    pub fn target_items() -> Vec<String> {
+        vec![
+            ModelTarget::Main.title().to_string(),
+            ModelTarget::Cheap.title().to_string(),
+        ]
+    }
+
+    /// Applies the target chosen at the target stage and moves to the
+    /// provider stage.
+    pub fn pick_target(&mut self, target: ModelTarget) {
+        self.target = target;
+        self.stage_target = false;
+        self.selected = 0;
     }
 
     /// Items of the current stage (providers, or models + custom entry).
     pub fn items(&self) -> Vec<String> {
+        if self.stage_target {
+            return Self::target_items();
+        }
         if !self.stage_models {
             let mut v = crate::harness::provider::catalog::provider_names();
             v.push("add provider…".to_string());

@@ -1858,6 +1858,47 @@ async fn verification_gate_clean_check_ends_on_first_stop() {
     );
 }
 
+#[tokio::test]
+async fn verification_gate_applies_to_cheap_explore_agent() {
+    // Contract: the tiered-routing cheap agent (`explore`) runs bash, so a
+    // mutating bash command must still trigger the delivery gate nudge —
+    // the gate is agent-agnostic.
+    let registry = crate::harness::tool::registry::ToolRegistry::builder()
+        .register(StdArc::new(MetaTool {
+            name: "bash",
+            exit_code: Some(0),
+        }))
+        .build();
+    let provider = MockProvider::new(vec![
+        tool_call_events("t1", "bash", r#"{"command":"echo mutated > f.txt"}"#),
+        // The gate nudges after the mutating bash; then the agent accepts.
+        final_text_events("done"),
+        final_text_events("still pending"),
+        final_text_events("done, verified"),
+    ]);
+    let (processor, dir) = test_processor(provider, registry, 10);
+    let mut session = processor
+        .store
+        .create_session("explore", dir.path())
+        .unwrap();
+    session.messages.push(Message::user("run a command"));
+    let mut agent = agent_with_tools(vec!["bash".to_string()]);
+    agent.name = "explore".into();
+    let ctx = test_ctx();
+
+    let outcome = processor
+        .run_turn(&mut session, &agent, "sys", &ctx)
+        .await
+        .unwrap();
+
+    let nudged = session
+        .messages
+        .iter()
+        .any(|m| m.role.as_str() == "user" && m.text_content().contains("System note"));
+    assert!(nudged, "mutating bash in explore must trigger the gate");
+    assert!(outcome.final_text.starts_with("done, verified"));
+}
+
 /// Subagent messages must reach a running turn: the parent drains the bus at
 /// the top of every iteration, so a note sent mid-run becomes a user message.
 #[tokio::test]

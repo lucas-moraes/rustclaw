@@ -111,6 +111,16 @@ pub struct GlobalSettings {
     /// `false` — voice is opt-in. Only meaningful with the `voice` feature.
     #[serde(default, skip_serializing_if = "is_false")]
     pub voice_enabled: bool,
+    /// When `true`, read-only modes (`reason`, `chat-free`, `explore`) are
+    /// served by the cheaper `tiered_cheap_model` instead of the main model.
+    /// Default `false` (everything on the main model).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tiered_routing: bool,
+    /// Cheaper model id used for read-only modes when `tiered_routing` is
+    /// on. Empty (default) = tiered routing disabled even if the toggle is
+    /// on (kill-switch requires an explicit model).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tiered_cheap_model: String,
 }
 
 /// Default STT model on DeepInfra (configurable via the `stt_model` setting).
@@ -154,6 +164,8 @@ impl Default for GlobalSettings {
             stt_model: String::new(),
             voice_enabled: false,
             max_memory_chars: 0,
+            tiered_routing: false,
+            tiered_cheap_model: String::new(),
         }
     }
 }
@@ -283,6 +295,16 @@ pub struct RuntimeConfig {
     /// Character budget for the `<project-memory>` block injected per turn.
     /// `0` = built-in default (2048).
     pub max_memory_chars: usize,
+    /// When `true`, read-only modes (`reason`, `chat-free`, `explore`) are
+    /// served by `tiered_cheap_model` instead of the main model. Default
+    /// `false`.
+    pub tiered_routing: bool,
+    /// Cheaper model id for read-only modes when `tiered_routing` is on.
+    /// Empty = tiered routing disabled (kill-switch requires an explicit
+    /// model). This is the only per-call model override: provider/model
+    /// remain global-only, applied via `AgentSpec.model` in
+    /// `resolve_agent` (see AGENTS.md "Tiered routing").
+    pub tiered_cheap_model: String,
 }
 
 impl Default for RuntimeConfig {
@@ -334,6 +356,8 @@ impl RuntimeConfig {
             voice_enabled: false,
             cache_ttl: String::new(),
             max_memory_chars: 0,
+            tiered_routing: false,
+            tiered_cheap_model: String::new(),
         }
     }
 
@@ -406,6 +430,8 @@ impl RuntimeConfig {
             cfg.task_timeout_secs = settings.task_timeout_secs;
         }
         cfg.voice_enabled = settings.voice_enabled;
+        cfg.tiered_routing = settings.tiered_routing;
+        cfg.tiered_cheap_model = settings.tiered_cheap_model.clone();
         if !settings.stt_model.is_empty() {
             cfg.stt_model = settings.stt_model.clone();
         }
@@ -610,6 +636,44 @@ mod tests {
         };
         let cfg = RuntimeConfig::resolve(d.path(), &s, &AuthStore::default());
         assert!(cfg.cursor_agent);
+    }
+
+    #[test]
+    fn test_tiered_routing_defaults_off() {
+        let d = dir();
+        let cfg =
+            RuntimeConfig::resolve(d.path(), &GlobalSettings::default(), &AuthStore::default());
+        assert!(!cfg.tiered_routing);
+        assert!(cfg.tiered_cheap_model.is_empty());
+        assert!(!GlobalSettings::default().tiered_routing);
+        assert!(GlobalSettings::default().tiered_cheap_model.is_empty());
+    }
+
+    #[test]
+    fn test_tiered_routing_roundtrip() {
+        let d = dir();
+        let s = GlobalSettings {
+            tiered_routing: true,
+            tiered_cheap_model: "claude-haiku-test".into(),
+            ..Default::default()
+        };
+        s.save_to(&d.path().join("config.json")).unwrap();
+        let back = GlobalSettings::load_from(&d.path().join("config.json")).unwrap();
+        assert!(back.tiered_routing);
+        assert_eq!(back.tiered_cheap_model, "claude-haiku-test");
+    }
+
+    #[test]
+    fn test_tiered_routing_propagates_to_runtime() {
+        let d = dir();
+        let s = GlobalSettings {
+            tiered_routing: true,
+            tiered_cheap_model: "claude-haiku-test".into(),
+            ..Default::default()
+        };
+        let cfg = RuntimeConfig::resolve(d.path(), &s, &AuthStore::default());
+        assert!(cfg.tiered_routing);
+        assert_eq!(cfg.tiered_cheap_model, "claude-haiku-test");
     }
 
     #[test]

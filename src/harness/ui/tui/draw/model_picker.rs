@@ -1,5 +1,6 @@
 //! `/models` picker overlay (provider → model) and `/auth` token prompt.
 
+use crate::harness::ui::tui::app::ModelTarget;
 use crate::harness::ui::tui::app::{App, AuthPromptState};
 use crate::harness::ui::tui::draw::centered_rect_fixed;
 use ratatui::layout::Rect;
@@ -24,8 +25,14 @@ pub fn draw_picker(frame: &mut Frame, app: &mut App, area: Rect) {
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.accent2))
         .title(Span::styled(
-            if picker.stage_models {
-                format!(" models · {} ", picker.provider)
+            if picker.stage_target {
+                " models · choose target ".to_string()
+            } else if picker.stage_models {
+                let label = match picker.target {
+                    ModelTarget::Main => " models",
+                    ModelTarget::Cheap => " models · cheap (tiered)",
+                };
+                format!("{} · {} ", label, picker.provider)
             } else {
                 " models · select provider ".to_string()
             },
@@ -36,9 +43,41 @@ pub fn draw_picker(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, parea);
 
     let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-        "  Enter select · X remove · Esc back/cancel · ↑↓ navigate",
+        if picker.stage_target {
+            "  Enter select · Esc cancel · ↑↓ navigate"
+        } else {
+            "  Enter select · X remove · Esc back/cancel · ↑↓ navigate"
+        },
         Style::default().fg(t.text_dim),
     ))];
+
+    if picker.stage_target {
+        // Target stage: main vs cheap model.
+        lines.push(Line::from(""));
+        let current_main = app.runtime.config.model.clone();
+        let current_cheap = app.runtime.config.tiered_cheap_model.clone();
+        for (i, (title, current)) in [
+            (ModelTarget::Main.title(), &current_main),
+            (ModelTarget::Cheap.title(), &current_cheap),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let marker = if picker.selected == i { "❯ " } else { "  " };
+            let style = if picker.selected == i {
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(t.text)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {}{}", marker, title), style),
+                Span::styled(format!("  ·  {}", current), Style::default().fg(t.text_dim)),
+            ]));
+        }
+        let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+        frame.render_widget(para, inner);
+        return;
+    }
 
     if let Some(form) = &picker.add_provider {
         // Multi-field form for adding a user-defined provider.

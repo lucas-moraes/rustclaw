@@ -121,6 +121,9 @@ pub(super) fn handle_settings_like_key(
                     let current = match target {
                         CursorModelTarget::Build => app.runtime.config.cursor_model.clone(),
                         CursorModelTarget::Plan => app.runtime.config.cursor_plan_model.clone(),
+                        CursorModelTarget::TieredCheap => {
+                            app.runtime.config.tiered_cheap_model.clone()
+                        }
                     };
                     let selected = models
                         .iter()
@@ -176,6 +179,14 @@ pub(super) fn toggle_setting(app: &mut App, field: &str) {
                 "push-to-talk (Ctrl+R) in the TUI",
             )
         }
+        "tiered_routing" => {
+            let v = !app.runtime.config.tiered_routing;
+            (
+                v,
+                app.runtime.set_tiered_routing(v),
+                "read-only modes use the cheaper model",
+            )
+        }
         _ => return,
     };
     match saved {
@@ -194,6 +205,7 @@ pub(super) fn cursor_model_target(label: &str) -> Option<CursorModelTarget> {
     match label {
         "cursor_model" => Some(CursorModelTarget::Build),
         "cursor_plan_model" => Some(CursorModelTarget::Plan),
+        "tiered_cheap_model" => Some(CursorModelTarget::TieredCheap),
         _ => None,
     }
 }

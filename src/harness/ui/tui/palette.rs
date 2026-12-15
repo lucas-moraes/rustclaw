@@ -250,7 +250,7 @@ pub fn all_items() -> Vec<PaletteItem> {
         item(
             "model",
             "/model",
-            "Set the model for this project",
+            "Set the model for this project (/model cheap = tiered cheap model)",
             PaletteKind::Command,
             "/model ",
         ),

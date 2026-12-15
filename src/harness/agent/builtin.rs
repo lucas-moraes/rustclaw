@@ -11,6 +11,9 @@ pub const CHAT_FREE: &str = "chat-free";
 pub const CURSOR: &str = "cursor";
 /// Agent name used when the Cursor CLI serves plan mode.
 pub const CURSOR_PLAN: &str = "cursor_plan";
+/// Read-only + execution agent served by the cheaper model when tiered
+/// routing is on (leitura/execução/web/git; sem write/edit).
+pub const EXPLORE: &str = "explore";
 
 /// All build-mode tools except the file-writing ones (`write`/`edit`).
 ///
@@ -41,6 +44,30 @@ const BUILD_TOOLS_NO_WRITE: &[&str] = &[
     "git_log",
     "agent_desktop",
     // Special marker: admits MCP tools annotated `readOnlyHint: true`.
+    "mcp_readonly",
+];
+
+/// Toolset for the `explore` agent: read-only inspection + execution
+/// (bash/jobs), web and git. No write/edit/checkpoint/task — served by the
+/// cheaper model when tiered routing is on.
+const EXPLORE_TOOLS: &[&str] = &[
+    "read",
+    "glob",
+    "grep",
+    "tree",
+    "ast_search",
+    "semantic_search",
+    "diagnostics",
+    "bash",
+    "jobs",
+    "web_search",
+    "fetch_webpage",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "agent_desktop",
+    "todo_read",
+    "todo_write",
     "mcp_readonly",
 ];
 
@@ -166,6 +193,28 @@ Keep answers natural and conversational, not overly technical."
             .into(),
         model: None,
         temperature: Some(0.5),
+        permission_overrides: HashMap::new(),
+    }
+}
+
+/// Read-only + execution agent served by the cheaper model when tiered
+/// routing is on. Can inspect the project, run commands, search the web and
+/// read git state, but cannot write or edit files.
+pub fn explore() -> AgentSpec {
+    AgentSpec {
+        name: EXPLORE.into(),
+        description: "Read-only exploration and execution (cheap model): inspect, run commands, search web/git. No file writing."
+            .into(),
+        tools: EXPLORE_TOOLS.iter().map(|s| s.to_string()).collect(),
+        system_prompt: "You are a fast, economical exploration agent. You inspect the project \
+(read/glob/grep/tree/ast_search/semantic_search/diagnostics), run commands (bash/jobs), \
+search the web (web_search/fetch_webpage) and read git state (git_status/git_diff/git_log). \
+You cannot write or edit files (write/edit are disabled) — if the task requires changes, \
+report exactly what should change and where, so the main agent can apply it. \
+Be concise and factual; your final answer is the findings, with file paths and line numbers."
+            .into(),
+        model: None,
+        temperature: Some(0.3),
         permission_overrides: HashMap::new(),
     }
 }

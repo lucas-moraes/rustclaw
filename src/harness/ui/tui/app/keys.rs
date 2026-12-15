@@ -19,7 +19,7 @@ use super::pickers::{
     handle_resume_picker_key, handle_settings_command, handle_skill_picker_key,
     handle_theme_picker_key,
 };
-use super::pickers_state::{AuthPickerState, AuthPromptState, ResumePickerState};
+use super::pickers_state::{AuthPickerState, AuthPromptState, ModelTarget, ResumePickerState};
 #[allow(unused_imports)]
 use super::settings_keys::{
     audio_custom_input_key, audio_nav_key, cursor_model_target, handle_audio_settings_key,
@@ -814,6 +814,9 @@ pub(crate) fn handle_modal_key(app: &mut App, key: KeyEvent) -> Result<bool> {
                                 CursorModelTarget::Plan => {
                                     app.runtime.set_cursor_plan_model(stored.clone())
                                 }
+                                CursorModelTarget::TieredCheap => {
+                                    app.runtime.set_tiered_cheap_model(stored.clone())
+                                }
                             };
                             match saved {
                                 Ok(()) => app.add_system(&format!(
@@ -1043,6 +1046,14 @@ pub(crate) async fn submit_input(
             }
             return Ok(false);
         }
+        if text == "/model" || text == "/model cheap" {
+            if text == "/model cheap" {
+                app.open_model_picker_for_current(ModelTarget::Cheap);
+            } else {
+                app.open_model_picker();
+            }
+            return Ok(false);
+        }
         if let Some(rest) = text.strip_prefix("/model ") {
             let model = rest.trim();
             if model.is_empty() {
@@ -1054,12 +1065,8 @@ pub(crate) async fn submit_input(
                 app.add_system("[busy] cannot switch model while a turn is running");
             } else {
                 let provider = app.runtime.config.provider.clone();
-                app.apply_model_choice(&provider, model)?;
+                app.apply_model_choice(&provider, model, ModelTarget::Main)?;
             }
-            return Ok(false);
-        }
-        if text == "/model" {
-            app.open_model_picker_for_current();
             return Ok(false);
         }
         if let Some(rest) = text.strip_prefix("/provider ") {
@@ -1074,7 +1081,7 @@ pub(crate) async fn submit_input(
             } else if let Some(default_model) =
                 crate::harness::provider::catalog::default_model(provider)
             {
-                app.apply_model_choice(provider, &default_model)?;
+                app.apply_model_choice(provider, &default_model, ModelTarget::Main)?;
             } else {
                 app.add_system(&format!(
                     "unknown provider: {} (options: {})",

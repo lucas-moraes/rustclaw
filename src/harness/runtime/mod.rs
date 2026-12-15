@@ -484,6 +484,25 @@ impl SessionRuntime {
         {
             return crate::harness::agent::builtin::cursor_plan();
         }
+        // Tiered routing: when on (and a cheap model is configured), read-only
+        // modes are served by the cheaper model. The agent spec is unchanged —
+        // only `model` is injected — so toolsets, prompts and the delivery
+        // gate behave exactly as before. `build` (and any agent with write)
+        // always stays on the main model.
+        if self.config.tiered_routing && !self.config.tiered_cheap_model.is_empty() {
+            let read_only = matches!(
+                name,
+                crate::harness::agent::builtin::REASON
+                    | crate::harness::agent::builtin::CHAT_FREE
+                    | crate::harness::agent::builtin::EXPLORE
+            );
+            if read_only {
+                let mut spec = crate::harness::agent::find_builtin(name)
+                    .unwrap_or_else(crate::harness::agent::builtin::reason);
+                spec.model = Some(self.config.tiered_cheap_model.clone());
+                return spec;
+            }
+        }
         // F3.4: unknown/stale agent names fall back to the configured
         // default (not hardcoded `build`), loudly.
         if let Some(spec) = crate::harness::agent::find_builtin(name) {
@@ -697,6 +716,32 @@ impl SessionRuntime {
         self.registry = registry::apply_cursor_toggle(self.registry.clone(), &self.config);
         let mut s = crate::config::GlobalSettings::load();
         s.cursor_plan_model = model;
+        s.save().context("failed to persist config.json")?;
+        Ok(())
+    }
+
+    /// Toggles tiered routing: when on (and `tiered_cheap_model` is set),
+    /// read-only modes (`reason`, `chat-free`, `explore`) are served by the
+    /// cheaper model. Persists to `config.json`; takes effect on the next
+    /// turn.
+    pub fn set_tiered_routing(&mut self, enabled: bool) -> Result<()> {
+        self.config.tiered_routing = enabled;
+        let mut s = crate::config::GlobalSettings::load();
+        s.tiered_routing = enabled;
+        s.save().context("failed to persist config.json")?;
+        Ok(())
+    }
+
+    /// Sets the cheaper model id used for read-only modes when
+    /// `tiered_routing` is on. Empty disables tiered routing even if the
+    /// toggle is on (kill-switch requires an explicit model). Persists to
+    /// `config.json`; takes effect on the next turn.
+    #[allow(dead_code)] // wired to the settings UI in a follow-up; kept for parity with set_cursor_agent
+    pub fn set_tiered_cheap_model(&mut self, model: impl Into<String>) -> Result<()> {
+        let model = model.into();
+        self.config.tiered_cheap_model = model.clone();
+        let mut s = crate::config::GlobalSettings::load();
+        s.tiered_cheap_model = model;
         s.save().context("failed to persist config.json")?;
         Ok(())
     }

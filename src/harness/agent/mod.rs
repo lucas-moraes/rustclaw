@@ -190,6 +190,7 @@ pub fn builtin_names() -> Vec<String> {
         builtin::CHAT_FREE.to_string(),
         builtin::CURSOR.to_string(),
         builtin::CURSOR_PLAN.to_string(),
+        builtin::EXPLORE.to_string(),
     ]
 }
 
@@ -201,7 +202,8 @@ pub fn find_builtin(name: &str) -> Option<AgentSpec> {
         "reason" => builtin::reason(),
         // Legacy aliases: sessions recorded before plan/explore/general were
         // merged into `reason` still resolve to a valid agent.
-        "plan" | "explore" | "general" => builtin::reason(),
+        "plan" | "general" => builtin::reason(),
+        "explore" => builtin::explore(),
         "chat-free" | "chat_free" | "chatfree" => builtin::chat_free(),
         "cursor" => builtin::cursor(),
         "cursor_plan" | "cursor-plan" | "cursorplan" => builtin::cursor_plan(),
@@ -222,6 +224,47 @@ mod tests {
             assert!(spec.is_some(), "missing builtin: {}", name);
         }
         assert!(find_builtin("nope").is_none());
+    }
+
+    #[test]
+    fn test_explore_toolset() {
+        let explore = builtin::explore();
+        // Read/execution/web/git present.
+        for tool in [
+            "read",
+            "glob",
+            "grep",
+            "tree",
+            "ast_search",
+            "semantic_search",
+            "diagnostics",
+            "bash",
+            "jobs",
+            "web_search",
+            "fetch_webpage",
+            "git_status",
+            "git_diff",
+            "git_log",
+        ] {
+            assert!(explore.allows_tool(tool), "explore must allow {}", tool);
+        }
+        // No writing, no subagent dispatch, no checkpoint.
+        for tool in [
+            "write",
+            "edit",
+            "checkpoint",
+            "task",
+            "question",
+            "remember",
+        ] {
+            assert!(
+                !explore.allows_tool(tool),
+                "explore must NOT allow {}",
+                tool
+            );
+        }
+        // Served by the cheaper model: no model of its own.
+        assert!(explore.model.is_none());
     }
 
     #[test]
@@ -257,14 +300,16 @@ mod tests {
         assert!(prompt.contains("cite file paths"));
     }
 
-    /// `plan`/`explore`/`general` were merged into `reason`; the old names
-    /// must still resolve (sessions and transcripts persist them).
+    /// `plan`/`general` were merged into `reason`; the old names must still
+    /// resolve (sessions and transcripts persist them). `explore` is now a
+    /// distinct builtin (cheap-model read-only agent), not a legacy alias.
     #[test]
     fn test_legacy_mode_names_alias_reason() {
-        for legacy in ["plan", "explore", "general"] {
+        for legacy in ["plan", "general"] {
             let spec = find_builtin(legacy).unwrap();
             assert_eq!(spec.name, "reason", "{legacy} must alias reason");
         }
+        assert_eq!(find_builtin("explore").unwrap().name, "explore");
     }
 
     /// Every non-build mode gets the full build toolset except file writing

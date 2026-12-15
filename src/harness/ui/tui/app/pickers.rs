@@ -4,7 +4,9 @@ use crate::harness::ui::tui::theme::Theme;
 use anyhow::Result;
 use crossterm::event::KeyEvent;
 
-use super::pickers_state::{AddProviderForm, AuthPromptState, ModelPickerState, ResumePickerState};
+use super::pickers_state::{
+    AddProviderForm, AuthPromptState, ModelPickerState, ModelTarget, ResumePickerState,
+};
 use super::state::App;
 use super::undo::paste_clipboard;
 
@@ -294,6 +296,34 @@ pub(crate) fn handle_model_picker_key(app: &mut App, key: KeyEvent) -> Result<bo
         return Ok(false);
     };
 
+    // Target stage: choosing between main and cheap model.
+    if picker.stage_target {
+        match key.code {
+            KeyCode::Esc => {
+                app.model_picker = None;
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                picker.selected = (picker.selected + 1) % 2;
+            }
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                picker.selected = (picker.selected + 1) % 2;
+            }
+            KeyCode::Enter => {
+                let target = if picker.selected == 1 {
+                    ModelTarget::Cheap
+                } else {
+                    ModelTarget::Main
+                };
+                picker.pick_target(target);
+                picker.provider = app.runtime.config.provider.clone();
+                picker.stage_models = false;
+                picker.selected = 0;
+            }
+            _ => {}
+        }
+        return Ok(false);
+    }
+
     // Adding a provider: multi-field form (name, base_url, default_model).
     if let Some(form) = picker.add_provider.as_mut() {
         match key.code {
@@ -372,8 +402,9 @@ pub(crate) fn handle_model_picker_key(app: &mut App, key: KeyEvent) -> Result<bo
             KeyCode::Enter => {
                 if let Some(model) = picker.pick_model() {
                     let provider = picker.provider.clone();
+                    let target = picker.target;
                     app.model_picker = None;
-                    app.apply_model_choice(&provider, &model)?;
+                    app.apply_model_choice(&provider, &model, target)?;
                 } else if picker.custom_input.is_none() {
                     // empty input → back to the model list
                 }
@@ -433,8 +464,9 @@ pub(crate) fn handle_model_picker_key(app: &mut App, key: KeyEvent) -> Result<bo
                 }
             } else if let Some(model) = picker.pick_model() {
                 let provider = picker.provider.clone();
+                let target = picker.target;
                 app.model_picker = None;
-                app.apply_model_choice(&provider, &model)?;
+                app.apply_model_choice(&provider, &model, target)?;
             }
         }
         _ => {}

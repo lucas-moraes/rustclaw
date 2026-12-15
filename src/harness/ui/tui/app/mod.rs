@@ -27,7 +27,7 @@ pub use crate::harness::ui::tui::transcript::{
 
 #[allow(unused_imports)]
 pub use pickers_state::{
-    AddProviderForm, AuthItem, AuthPickerState, AuthPromptState, ModelPickerState,
+    AddProviderForm, AuthItem, AuthPickerState, AuthPromptState, ModelPickerState, ModelTarget,
     ResumePickerState, SearchState, SkillPickerState, ThemePickerState,
 };
 pub use runner::run_tui;
