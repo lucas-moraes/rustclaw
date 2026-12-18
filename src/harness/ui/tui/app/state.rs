@@ -483,6 +483,22 @@ impl App {
         self.pending_images.clear();
     }
 
+    /// Clears the visible transcript and transient turn state. Used when a
+    /// new session is created via `/new`: the conversation context resets, so
+    /// the on-screen transcript must reset with it.
+    pub fn reset_transcript(&mut self) {
+        self.flush_streaming();
+        self.lines.clear();
+        self.streaming = None;
+        self.scroll = 0;
+        self.current_iteration = 0;
+        self.doom_level = DoomLevel::default();
+        self.doom_sig = None;
+        self.had_tool_batch = false;
+        self.clear_selection();
+        self.mark_dirty();
+    }
+
     /// Short label for the pending-image chip row.
     pub fn pending_images_label(&self) -> Option<String> {
         if self.pending_images.is_empty() {

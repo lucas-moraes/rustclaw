@@ -1157,6 +1157,7 @@ pub(crate) async fn submit_input(
         // Fresh session counters + skill picker when switching sessions.
         match switch_side_effect(&text) {
             Some(SwitchSideEffect::NewSession) => {
+                app.reset_transcript();
                 app.reset_usage();
                 app.open_skill_picker();
             }
