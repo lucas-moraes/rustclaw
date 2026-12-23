@@ -4,12 +4,15 @@
 //! - read-only tools (read/glob/grep/todo_read) => Allow
 //! - mutating tools (write/edit/bash) => Ask
 //! - paths outside the session cwd => escalated to Ask even for read tools
+//! - files that usually hold secrets => always Ask, even for reads (see `sensitive`)
 //! - an explicit deny always wins
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+pub mod sensitive;
 
 /// Every builtin harness tool name. Used by `allow_all` to grant the harness
 /// full freedom over files inside the project.
@@ -36,6 +39,10 @@ pub const ALL_TOOLS: &[&str] = &[
     "cursor",
     "cursor_plan",
 ];
+
+/// Read-only tools that return file contents. Their output reaches the model,
+/// which can also fetch URLs, so secrets need the user's approval.
+const CONTENT_TOOLS: &[&str] = &["read", "grep", "git_diff"];
 
 /// Callback invoked when a tool is marked "always allow", so the decision can
 /// be persisted (e.g. to the project's `rustclaw.json`).
@@ -297,6 +304,13 @@ impl PermissionEngine {
         if rule == Rule::Deny {
             return PermissionDecision::Deny;
         }
+        // Like paths outside the cwd, secrets ask every time.
+        if CONTENT_TOOLS.contains(&tool)
+            && path.is_some_and(|p| sensitive::is_sensitive(p.as_ref()))
+        {
+            return PermissionDecision::Ask;
+        }
+
         // Paths outside the workspace always escalate to Ask (unless denied).
         // Both sides are canonicalized first so lexical escapes like
         // `/proj/../etc/passwd` or symlinks pointing outside are caught.
@@ -624,6 +638,22 @@ mod tests {
         assert_eq!(engine.check("bash", None, cwd), PermissionDecision::Allow);
         assert!(engine.remove_rule("bash"));
         assert_eq!(engine.check("bash", None, cwd), PermissionDecision::Ask);
+    }
+
+    #[test]
+    fn test_reading_secrets_always_asks() {
+        let engine = PermissionEngine::default();
+        engine.allow_all();
+        let cwd = Path::new("/proj");
+        for path in ["/proj/.env", "/home/u/.ssh/id_ed25519"] {
+            for tool in ["read", "grep"] {
+                assert_eq!(engine.check(tool, Some(path), cwd), PermissionDecision::Ask);
+            }
+        }
+        assert_eq!(
+            engine.check("read", Some("/proj/.env.example"), cwd),
+            PermissionDecision::Allow
+        );
     }
 
     #[test]

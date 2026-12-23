@@ -1,6 +1,7 @@
 //! `grep` tool: search file contents with a regex, returning file:line:content.
 
 use super::{Tool, ToolResult};
+use crate::harness::permission::sensitive::is_sensitive;
 use crate::harness::session::preview;
 use crate::harness::tool::context::ToolContext;
 use regex::Regex;
@@ -55,7 +56,10 @@ Returns `path:line:content`. Use `glob` to find files, then `grep` to find match
             Regex::new(&regex_str).map_err(|e| format!("invalid regex `{}`: {}", pattern, e))?;
 
         let mut matches: Vec<String> = Vec::new();
-        walk(&base, include.as_deref(), &re, &mut matches);
+        // Searching a secret file by path was approved by the user; a search
+        // that merely covers one was not, so those files are skipped.
+        let mut skipped = (!is_sensitive(&base)).then_some(0);
+        walk(&base, include.as_deref(), &re, &mut matches, &mut skipped);
 
         let truncated = matches.len() > MAX_MATCHES;
         let mut body = matches
@@ -73,6 +77,12 @@ Returns `path:line:content`. Use `glob` to find files, then `grep` to find match
                 matches.len()
             ));
         }
+        if let Some(n) = skipped.filter(|n| *n > 0) {
+            body.push_str(&format!(
+                "\n\n[skipped {n} file(s) that may hold secrets; pass a file as `path` to ask \
+                 for access]"
+            ));
+        }
 
         Ok(ToolResult::simple(
             format!("grep {}", preview(pattern, 40)),
@@ -81,7 +91,14 @@ Returns `path:line:content`. Use `glob` to find files, then `grep` to find match
     }
 }
 
-fn walk(base: &Path, include: Option<&str>, re: &Regex, out: &mut Vec<String>) {
+/// `skipped` counts the secret files left out; `None` searches them too.
+fn walk(
+    base: &Path,
+    include: Option<&str>,
+    re: &Regex,
+    out: &mut Vec<String>,
+    skipped: &mut Option<usize>,
+) {
     if base.is_file() {
         if include_matches(base, include) {
             search_file(base, re, out);
@@ -98,6 +115,12 @@ fn walk(base: &Path, include: Option<&str>, re: &Regex, out: &mut Vec<String>) {
     let mut dirs = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        if let Some(n) = skipped.as_mut() {
+            if (path.is_dir() || include_matches(&path, include)) && is_sensitive(&path) {
+                *n += 1;
+                continue;
+            }
+        }
         if path.is_dir() {
             if !super::glob::is_ignored(&path, base) {
                 dirs.push(path);
@@ -107,7 +130,7 @@ fn walk(base: &Path, include: Option<&str>, re: &Regex, out: &mut Vec<String>) {
         }
     }
     for dir in dirs {
-        walk(&dir, include, re, out);
+        walk(&dir, include, re, out, skipped);
     }
 }
 
@@ -133,5 +156,29 @@ fn search_file(path: &Path, re: &Regex, out: &mut Vec<String>) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_directory_search_skips_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "TOKEN=abc").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "TOKEN docs").unwrap();
+        let re = Regex::new("TOKEN").unwrap();
+
+        let (mut out, mut skipped) = (Vec::new(), Some(0));
+        walk(dir.path(), None, &re, &mut out, &mut skipped);
+        assert_eq!((out.len(), skipped), (1, Some(1)));
+        assert!(out[0].contains("a.txt"));
+
+        // Asked for by path (the permission engine prompts first).
+        let (mut out, mut skipped) = (Vec::new(), None);
+        walk(&env, None, &re, &mut out, &mut skipped);
+        assert_eq!(out.len(), 1);
     }
 }

@@ -135,7 +135,11 @@ fn walk(base: &Path, cwd: &Path, out: &mut Vec<PathBuf>) {
             if !is_ignored(&path, cwd) {
                 dirs.push(path);
             }
-        } else if path.is_file() && is_indexable(&path) {
+        } else if path.is_file()
+            && is_indexable(&path)
+            // Chunks are sent to the embeddings API and to the model.
+            && !crate::harness::permission::sensitive::is_sensitive(&path)
+        {
             if let Ok(meta) = path.metadata() {
                 if meta.len() <= MAX_FILE_BYTES {
                     out.push(path);
