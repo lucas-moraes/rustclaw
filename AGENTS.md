@@ -305,7 +305,11 @@ impl Tool for MyTool {
 
 ### Agents
 - Builtins em `agent/builtin.rs` (`build`/`plan`/`explore`/`general`/`cursor`)
-- `tool::task` dispara subagent via `runtime::TaskRunner` (child session isolada)
+- `tool::task` dispara subagent via `runtime::TaskRunner` (child session isolada);
+  concorrência total limitada por `runtime/scheduler.rs` (`AgentSlot`: o
+  subagente devolve a vaga enquanto espera os próprios filhos, senão pais
+  bloqueariam filhos para sempre). O abort do pai chega aos filhos via
+  `AbortSignal::child()`; nunca crie um `AbortSignal::new()` para subagente
 
 ### Cursor delegation (`cursor_agent` / `cursor_plan` toggles)
 - Dois toggles **independentes**:

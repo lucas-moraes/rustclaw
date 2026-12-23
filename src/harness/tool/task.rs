@@ -118,6 +118,7 @@ single `prompt`."
                     e.prompt.clone(),
                     ctx.events.clone(),
                     ctx.depth + 1,
+                    ctx.abort.clone(),
                 )
                 .await?;
             return Ok(ToolResult::simple(
@@ -147,7 +148,7 @@ single `prompt`."
                     return (idx, agent, Err("aborted".to_string()));
                 }
                 let result = runner
-                    .run_task(agent.clone(), prompt, events, child_depth)
+                    .run_task(agent.clone(), prompt, events, child_depth, abort)
                     .await;
                 (idx, agent, result)
             });
@@ -231,6 +232,7 @@ mod tests {
             _prompt: String,
             _events: EventSender,
             _depth: usize,
+            _abort: crate::harness::tool::context::AbortSignal,
         ) -> Result<TaskOutcome, String> {
             let now = self
                 .concurrent
@@ -363,6 +365,7 @@ mod tests {
                 _prompt: String,
                 _events: EventSender,
                 _depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 Ok(TaskOutcome {
@@ -398,6 +401,7 @@ mod tests {
                 _prompt: String,
                 _events: EventSender,
                 _depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 self.0
                     .lock()
@@ -435,6 +439,7 @@ mod tests {
                 _prompt: String,
                 _events: EventSender,
                 _depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 panic!("runner must not be called at max depth");
             }
@@ -459,6 +464,7 @@ mod tests {
                 _prompt: String,
                 _events: EventSender,
                 depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 self.0.lock().unwrap_or_else(|e| e.into_inner()).push(depth);
                 Ok(TaskOutcome {

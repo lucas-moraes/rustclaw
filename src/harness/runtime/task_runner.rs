@@ -1,8 +1,9 @@
 //! Subagent task runner: spawns child sessions through the runtime.
 
-use super::scheduler::SubagentScheduler;
+use super::scheduler::{AgentSlot, SubagentScheduler};
 use super::SessionRuntime;
-use crate::harness::tool::context::{SubagentRunner, TaskOutcome};
+use crate::harness::event::EventSender;
+use crate::harness::tool::context::{AbortSignal, SubagentRunner, TaskOutcome};
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +21,16 @@ pub struct TaskRunner {
     /// Process-wide concurrency limiter shared by every subagent, so parallel
     /// batches and nested spawns queue behind the same cap.
     pub scheduler: SubagentScheduler,
+}
+
+/// Aborts the child when its run ends or is cancelled. Tools run in detached
+/// tasks, so dropping the run future is not enough to stop them.
+struct AbortOnDrop(AbortSignal);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Resolves the effective subagent agent given whether the parent allows file
@@ -50,11 +61,44 @@ impl SubagentRunner for TaskRunner {
         prompt: String,
         events: crate::harness::event::EventSender,
         depth: usize,
+        abort: AbortSignal,
     ) -> Result<TaskOutcome, String> {
-        // Wait for a global slot before touching the provider. The permit is
-        // held for the whole run and released on drop (including on error).
-        let _slot = self.scheduler.acquire().await;
+        // The calling agent is idle while it waits for this child, so it lends
+        // its slot back; holding it could starve the child forever.
+        let parent_slot = self.runtime.agent_slot.as_ref();
+        if let Some(parent) = parent_slot {
+            parent.suspend().await;
+        }
+        // Wait for a global slot before touching the provider.
+        let result = match AgentSlot::acquire(&self.scheduler, &abort).await {
+            Some(slot) => {
+                let slot = Arc::new(slot);
+                let result = self
+                    .run_in_slot(agent, prompt, events, depth, &abort, slot.clone())
+                    .await;
+                slot.release().await;
+                result
+            }
+            None => Err("aborted".to_string()),
+        };
+        if let Some(parent) = parent_slot {
+            parent.resume(&abort).await;
+        }
+        result
+    }
+}
 
+impl TaskRunner {
+    /// Runs the child session while holding `slot`.
+    async fn run_in_slot(
+        &self,
+        agent: String,
+        prompt: String,
+        events: EventSender,
+        depth: usize,
+        abort: &AbortSignal,
+        slot: Arc<AgentSlot>,
+    ) -> Result<TaskOutcome, String> {
         // Resolve agent to allow "reason" by default.
         let agent = if agent.is_empty() {
             crate::harness::agent::builtin::REASON
@@ -108,18 +152,21 @@ before assuming you are alone.\n\
             child.id, self.parent_session_id
         );
 
-        let result = self
-            .runtime
+        let child_abort = AbortOnDrop(abort.child());
+        let mut runtime = self.runtime.clone_shareable();
+        runtime.agent_slot = Some(slot);
+        let result = runtime
             .prompt_at_depth(
                 &mut child,
                 &child_tx,
                 &prompt,
-                crate::harness::tool::context::AbortSignal::new(),
+                child_abort.0.clone(),
                 None,
                 depth,
             )
             .await
             .map_err(|e| e.to_string());
+        drop(child_abort);
 
         // Drop the child sender so the relay drains and exits, then wait for it
         // so no tagged event is lost after the task returns.
@@ -127,15 +174,16 @@ before assuming you are alone.\n\
         let _ = relay.await;
 
         let result = result?;
+        if result.aborted {
+            return Err("aborted".to_string());
+        }
         Ok(TaskOutcome {
             final_text: result.final_text,
             session_id: child.id.clone(),
             iterations: result.iterations,
         })
     }
-}
 
-impl TaskRunner {
     fn runtime_current_cwd(&self) -> PathBuf {
         self.runtime.project_root.clone()
     }
