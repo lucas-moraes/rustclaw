@@ -346,6 +346,9 @@ impl Tool for MyTool {
   "mutação incerta" (`mark_uncertain`) salvo se for verificação
   (`verification_command`) ou **somente leitura** (`is_read_only_command`,
   ambos em `session/verification.rs`).
+- Mutações invisíveis ao tracker (ex.: tools MCP) são pegas comparando
+  `WorkingTree` com o baseline (início do turno ou última verificação aprovada);
+  o que já estava sujo antes não conta. Só o agente raiz (`depth == 0`) compara.
 - `verification_command` é conservador: aceita um único comando de verificação
   (`cargo test/check/build/clippy`, `cargo fmt --check`, `npm test`, `pytest`,
   `go test/vet`, `git diff --check`), opcionalmente com `cd x &&`.

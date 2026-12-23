@@ -4,6 +4,10 @@
 //! is rejected rather than guessed at, so quoted mentions and successful wrappers
 //! cannot stand in for a verification command.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::SystemTime;
+
 /// Return the complete, trimmed command as a label when it performs verification.
 ///
 /// Only a single verification command, optionally preceded by literal environment
@@ -433,30 +437,69 @@ fn is_diff_check(args: &[&str]) -> bool {
     check
 }
 
-/// Returns the list of dirty paths from `git status --porcelain` in `cwd`
-/// (empty when the tree is clean or `cwd` is not a git repository).
+/// Uncommitted files of a Git working tree, with a cheap content stamp.
 ///
-/// Used by the per-turn delivery gate to catch mutations the tracker cannot
-/// see (e.g. `sed -i`, `git commit` of untracked work) — it is advisory only
-/// and never blocks.
-pub fn working_tree_dirty(cwd: &std::path::Path) -> Vec<String> {
-    let out = std::process::Command::new("git")
-        .args(["status", "--porcelain=v1"])
-        .current_dir(cwd)
-        .output();
-    let Ok(out) = out else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
+/// The delivery gate compares the tree at the end of a turn with the one at its
+/// start (or at the last passing check) to catch mutations the tracker cannot
+/// see, such as those of MCP tools. Files that were already dirty and did not
+/// change since are the user's work in progress, not the agent's.
+#[derive(Clone, Debug, Default)]
+pub struct WorkingTree {
+    /// Repository-relative path -> (size, mtime); `None` = deleted.
+    dirty: BTreeMap<String, Option<(u64, SystemTime)>>,
+}
+
+impl WorkingTree {
+    /// `None` outside a Git repository or when Git fails.
+    pub async fn capture(cwd: &Path) -> Option<Self> {
+        let cwd = cwd.to_path_buf();
+        tokio::task::spawn_blocking(move || Self::capture_blocking(&cwd))
+            .await
+            .ok()?
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let path = line.get(3..).unwrap_or("").trim();
-            (!path.is_empty()).then(|| path.to_string())
-        })
-        .collect()
+
+    fn capture_blocking(cwd: &Path) -> Option<Self> {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("--no-optional-locks")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let root = git(&["rev-parse", "--show-toplevel"])?;
+        let root = Path::new(root.trim_end_matches('\n'));
+        let status = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+
+        let mut dirty = BTreeMap::new();
+        let mut entries = status.split('\0');
+        while let Some(entry) = entries.next() {
+            let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+                continue;
+            };
+            // Renames and copies carry the original path as an extra entry.
+            if code.contains(['R', 'C']) {
+                entries.next();
+            }
+            let stamp = std::fs::symlink_metadata(root.join(path))
+                .ok()
+                .and_then(|m| Some((m.len(), m.modified().ok()?)));
+            dirty.insert(path.to_string(), stamp);
+        }
+        Some(Self { dirty })
+    }
+
+    /// Uncommitted paths that were clean, or had other content, in `before`.
+    pub fn changed_since(&self, before: &Self) -> Vec<String> {
+        self.dirty
+            .iter()
+            .filter(|(path, stamp)| before.dirty.get(*path) != Some(*stamp))
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -676,20 +719,34 @@ mod tests {
         }
     }
 
-    #[test]
-    fn working_tree_dirty_reports_changes_and_tolerates_non_repo() {
+    #[tokio::test]
+    async fn working_tree_reports_only_changes_since_baseline() {
+        use super::WorkingTree;
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
-        std::process::Command::new("git")
+        assert!(WorkingTree::capture(cwd).await.is_none(), "not a repo");
+
+        let ok = std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(cwd)
             .status()
-            .unwrap();
-        std::fs::write(cwd.join("a.txt"), "hi").unwrap();
-        let dirty = super::working_tree_dirty(cwd);
-        assert!(dirty.iter().any(|p| p.contains("a.txt")), "{dirty:?}");
-        // Non-repo: empty, no panic.
-        let other = tempfile::tempdir().unwrap();
-        assert!(super::working_tree_dirty(other.path()).is_empty());
+            .unwrap()
+            .success();
+        assert!(ok);
+        std::fs::create_dir(cwd.join("sub")).unwrap();
+        std::fs::write(cwd.join("wip.txt"), "user").unwrap();
+        std::fs::write(cwd.join("sub/other file.txt"), "user").unwrap();
+        // Paths are resolved from the repository root, not from `cwd`.
+        let before = WorkingTree::capture(&cwd.join("sub")).await.unwrap();
+        let same = WorkingTree::capture(cwd).await.unwrap();
+        assert!(same.changed_since(&before).is_empty());
+
+        std::fs::write(cwd.join("sub/other file.txt"), "changed").unwrap();
+        std::fs::write(cwd.join("sub/new.txt"), "x").unwrap();
+        let after = WorkingTree::capture(cwd).await.unwrap();
+        assert_eq!(
+            after.changed_since(&before),
+            ["sub/new.txt", "sub/other file.txt"]
+        );
     }
 }

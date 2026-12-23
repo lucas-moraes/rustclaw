@@ -13,6 +13,8 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::harness::session::verification::WorkingTree;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct VerificationEvidence {
     pub label: String,
@@ -51,6 +53,10 @@ struct DeliveryState {
     changed_files: BTreeSet<String>,
     operations: Vec<String>,
     checks: Vec<RecordedVerification>,
+    /// Working tree at the start of the turn or at the last passing check.
+    baseline: Option<WorkingTree>,
+    /// A check passed since `baseline` was taken.
+    baseline_stale: bool,
 }
 
 /// Thread-safe evidence shared independently of conversation history.
@@ -111,11 +117,31 @@ impl DeliveryTracker {
 
     /// Completion order determines the latest check, not its starting revision.
     pub fn record_verification(&self, label: String, started_revision: u64, success: bool) {
-        self.lock().checks.push(RecordedVerification {
+        let mut state = self.lock();
+        state.baseline_stale |= success && started_revision == state.revision;
+        state.checks.push(RecordedVerification {
             label,
             started_revision,
             success,
         });
+    }
+
+    /// Sets the working tree later changes are compared with. `None` (not a
+    /// repository) disables the comparison.
+    pub fn set_baseline(&self, tree: Option<WorkingTree>) {
+        let mut state = self.lock();
+        state.baseline = tree;
+        state.baseline_stale = false;
+    }
+
+    pub fn baseline(&self) -> Option<WorkingTree> {
+        self.lock().baseline.clone()
+    }
+
+    /// Whether a passing check covers changes made after the baseline.
+    pub fn baseline_is_stale(&self) -> bool {
+        let state = self.lock();
+        state.baseline_stale && state.baseline.is_some()
     }
 
     /// Record a potentially mutating operation not fully observable in a snapshot

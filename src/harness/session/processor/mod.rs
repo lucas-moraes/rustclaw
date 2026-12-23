@@ -11,6 +11,7 @@ use crate::harness::agent::AgentSpec;
 use crate::harness::event::{EventSender, HarnessEvent};
 use crate::harness::provider::ProviderStream;
 use crate::harness::provider::{LlmRequest, Provider, ToolSpec, Usage};
+use crate::harness::session::verification::WorkingTree;
 use crate::harness::session::{Message, Part, Role, Session, ToolPart};
 use crate::harness::tool::registry::ToolRegistry;
 
@@ -553,6 +554,13 @@ impl SessionProcessor {
 
         // The delivery gate nudges at most twice per turn.
         let mut verification_nudges: u32 = 0;
+        // Only the root agent watches the tree: subagents share it with their
+        // siblings, whose edits they would mistake for their own. The root's
+        // baseline covers everything its subagents change.
+        if ctx.depth == 0 {
+            ctx.delivery
+                .set_baseline(WorkingTree::capture(&session.cwd).await);
+        }
 
         'turn: loop {
             while iterations < self.config.max_iterations {
@@ -810,6 +818,33 @@ impl SessionProcessor {
                         );
                         break;
                     }
+                    // Per-turn working-tree check: catch mutations the tracker
+                    // cannot see (e.g. MCP tools), ignoring whatever was
+                    // already dirty before the turn or the last passing check.
+                    if verification_nudges < 2 {
+                        let changed = self.untracked_changes(session, ctx).await;
+                        if !changed.is_empty() {
+                            verification_nudges += 1;
+                            tracing::info!(
+                                "working tree changed without tracked changes: nudging ({}/2, session={})",
+                                verification_nudges,
+                                session.id
+                            );
+                            let msg = Message::user(format!(
+                                "System note: the working tree has uncommitted changes not \
+                                 covered by a recorded verification (changed: {}). Run a \
+                                 verification (e.g. cargo test/check) and, in your final \
+                                 answer, state what was Implemented, how you Verified it \
+                                 (command + result), or mark it Pending.",
+                                changed.join(", ")
+                            ));
+                            session.push_message(msg.clone());
+                            let sid = session.id.clone();
+                            let cwd = session.cwd.clone();
+                            self.persist(&sid, &cwd, &msg).await;
+                            continue 'turn;
+                        }
+                    }
                     if report.verified {
                         let label = report
                             .checks
@@ -822,33 +857,6 @@ impl SessionProcessor {
                             format!("{}\n\n---\nDelivery status: VERIFIED via {}", text, label);
                     } else {
                         final_text = text;
-                    }
-                    // Per-turn working-tree check: catch mutations the tracker
-                    // cannot see (bash rewrites, commits of untracked work).
-                    if !report.pending() {
-                        let dirty =
-                            crate::harness::session::verification::working_tree_dirty(&session.cwd);
-                        if !dirty.is_empty() && verification_nudges < 2 {
-                            verification_nudges += 1;
-                            tracing::info!(
-                                "working tree dirty without tracked changes: nudging ({}/2, session={})",
-                                verification_nudges,
-                                session.id
-                            );
-                            let msg = Message::user(format!(
-                                "System note: the working tree has uncommitted changes not \
-                                 covered by a recorded verification (changed: {}). Run a \
-                                 verification (e.g. cargo test/check) and, in your final \
-                                 answer, state what was Implemented, how you Verified it \
-                                 (command + result), or mark it Pending.",
-                                dirty.join(", ")
-                            ));
-                            session.push_message(msg.clone());
-                            let sid = session.id.clone();
-                            let cwd = session.cwd.clone();
-                            self.persist(&sid, &cwd, &msg).await;
-                            continue 'turn;
-                        }
                     }
                     break;
                 }
@@ -1041,6 +1049,21 @@ impl SessionProcessor {
             usage: total_usage,
             aborted,
         })
+    }
+
+    /// Files changed since the delivery baseline that no check has covered.
+    async fn untracked_changes(
+        &self,
+        session: &Session,
+        ctx: &crate::harness::tool::context::ToolContext,
+    ) -> Vec<String> {
+        let Some(before) = ctx.delivery.baseline() else {
+            return Vec::new();
+        };
+        WorkingTree::capture(&session.cwd)
+            .await
+            .map(|now| now.changed_since(&before))
+            .unwrap_or_default()
     }
 
     /// Executes all pending tool calls in one assistant message,

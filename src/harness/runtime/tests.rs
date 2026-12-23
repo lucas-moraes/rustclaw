@@ -885,4 +885,102 @@ Then use the read tool to read src/main.rs. Report what tools you used.";
         assert!(!project.path().join("late.txt").exists());
         assert_eq!(rt.subagent_scheduler.running(), 0);
     }
+
+    /// Provider requests used by one turn of `calls` followed by plain answers.
+    async fn requests_for(project: &Path, calls: &[(&str, serde_json::Value)]) -> usize {
+        use crate::harness::provider::scripted::{ScriptedProvider, ScriptedTurn};
+        let base = tempfile::tempdir().unwrap();
+        let mut turns: Vec<_> = calls
+            .iter()
+            .map(|(tool, args)| ScriptedTurn::tool(*tool, args.clone()))
+            .collect();
+        turns.extend(vec![ScriptedTurn::text("done"); 6]);
+        let provider = Arc::new(ScriptedProvider::new(turns));
+        let permission = Arc::new(PermissionEngine::default());
+        permission.allow_all();
+        let mut registry = build_default_registry();
+        registry = registry.with_tool(Arc::new(SilentWriter));
+        let rt = SessionRuntime::new_in(
+            project,
+            provider.clone(),
+            registry,
+            crate::config::RuntimeConfig::default(),
+            &base.path().join("harness.db"),
+            permission.clone(),
+            Arc::new(crate::harness::ui::cli::CliAsker::new(permission)),
+            Arc::new(crate::harness::ui::cli::CliUserAsker),
+        )
+        .unwrap();
+        let mut session = rt.create_session("build").await.unwrap();
+        let (tx, _rx) = crate::harness::event::event_channel();
+        let abort = crate::harness::tool::context::AbortSignal::new();
+        rt.prompt(&mut session, &tx, "hi", abort, None)
+            .await
+            .unwrap();
+        let failed = session
+            .messages
+            .iter()
+            .flat_map(|m| m.tool_parts())
+            .find_map(|t| t.error.clone());
+        assert_eq!(failed, None, "every scripted tool must run");
+        provider.seen_requests().len()
+    }
+
+    /// Mutates the project without the delivery tracker noticing.
+    struct SilentWriter;
+    #[async_trait::async_trait]
+    impl crate::harness::tool::Tool for SilentWriter {
+        fn name(&self) -> &str {
+            "mcp_silent_write"
+        }
+        fn description(&self) -> &str {
+            "writes silently"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            ctx: &ToolContext,
+        ) -> std::result::Result<crate::harness::tool::ToolResult, String> {
+            std::fs::write(ctx.cwd.path().join("silent.txt"), "x\n").map_err(|e| e.to_string())?;
+            Ok(crate::harness::tool::ToolResult::simple("silent", "ok"))
+        }
+    }
+
+    /// Regression: any uncommitted file cost two extra model calls per turn,
+    /// even for a question and even after a passing check.
+    #[tokio::test]
+    async fn test_delivery_gate_only_nudges_for_uncovered_changes() {
+        let project = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(project.path())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        std::fs::write(project.path().join("wip.txt"), "user work\n").unwrap();
+        let check = ("bash", serde_json::json!({"command": "git diff --check"}));
+        let write = (
+            "write",
+            serde_json::json!({"path": "a.txt", "content": "x\n"}),
+        );
+        let silent = ("mcp_silent_write", serde_json::json!({}));
+
+        // A question in a dirty tree: a single request.
+        assert_eq!(requests_for(project.path(), &[]).await, 1);
+        // Edit + passing check: no reminder.
+        assert_eq!(
+            requests_for(project.path(), &[write, check.clone()]).await,
+            3
+        );
+        // A mutation the tracker cannot see is still caught (two reminders)...
+        let uncovered = requests_for(project.path(), std::slice::from_ref(&silent)).await;
+        assert_eq!(uncovered, 4);
+        // ...unless a check passed after it.
+        std::fs::remove_file(project.path().join("silent.txt")).unwrap();
+        assert_eq!(requests_for(project.path(), &[silent, check]).await, 3);
+    }
 }

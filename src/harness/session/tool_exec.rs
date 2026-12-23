@@ -11,6 +11,7 @@ use futures_util::FutureExt as _;
 
 use crate::harness::event::{HarnessEvent, ToolStatus};
 use crate::harness::session::processor::SessionProcessor;
+use crate::harness::session::verification::WorkingTree;
 use crate::harness::session::{Message, Part, Session, ToolPart};
 use crate::harness::tool::context::ToolContext;
 
@@ -261,6 +262,10 @@ pub async fn execute_tool_calls(
                 tracing::debug!("tool call completed: {} (session={})", name, session.id);
                 session.metrics.record_tool_call(&name, false);
                 observe_delivery(ctx, &name, inputs.get(&tool_id), &r, batch_started_revision);
+                if ctx.delivery.baseline_is_stale() {
+                    ctx.delivery
+                        .set_baseline(WorkingTree::capture(&session.cwd).await);
+                }
                 // C2: compress large structured outputs before they enter the
                 // context. The original is saved to disk (content-addressed)
                 // and the summary carries a pointer the model can `read`.
