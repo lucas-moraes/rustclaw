@@ -65,18 +65,20 @@ Read the file first to get exact content including whitespace."
         let bytes = tokio::fs::read(&path)
             .await
             .map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
-        let content = String::from_utf8_lossy(&bytes).to_string();
 
         ctx.checkpoints.snapshot(&path);
 
-        if !content.contains(old_string) {
+        // Match on raw bytes: decoding lossily and writing the result back would
+        // corrupt every non-UTF-8 byte of the file, not just the edited span.
+        let matches = find_matches(&bytes, old_string.as_bytes());
+        if matches.is_empty() {
             return Err(format!(
                 "old_string not found in {}. Read the file first and use exact content.",
                 path.display()
             ));
         }
 
-        let occurrences = content.matches(old_string).count();
+        let occurrences = matches.len();
         if occurrences > 1 && !replace_all {
             return Err(format!(
                 "old_string matches {} locations; make it unique or pass replace_all=true",
@@ -84,25 +86,30 @@ Read the file first to get exact content including whitespace."
             ));
         }
 
-        let updated = if replace_all {
-            content.replace(old_string, new_string)
-        } else {
-            content.replacen(old_string, new_string, 1)
-        };
+        if !new_string.is_ascii() && std::str::from_utf8(&bytes).is_err() {
+            return Err(format!(
+                "{} is not UTF-8; only ASCII replacements are supported in it",
+                path.display()
+            ));
+        }
+        let updated = replace_at(&bytes, &matches, old_string.len(), new_string.as_bytes());
 
         // Atomic write (temp file + rename) so a failure never leaves the file
         // truncated, and the write lands on the canonical path.
         tokio::task::spawn_blocking({
             let path = path.clone();
             let updated = updated.clone();
-            move || super::checkpoint::atomic_write(&path, updated.as_bytes())
+            move || super::checkpoint::atomic_write(&path, &updated)
         })
         .await
         .map_err(|e| format!("write task failed: {}", e))?
         .map_err(|e| format!("failed to write {}: {}", path.display(), e))?;
 
         let count = if replace_all { occurrences } else { 1 };
-        let diff = super::diff::unified_diff(&content, &updated);
+        let diff = super::diff::unified_diff(
+            &String::from_utf8_lossy(&bytes),
+            &String::from_utf8_lossy(&updated),
+        );
         let metadata = serde_json::json!({
             "path": path.display().to_string(),
             "diff": diff,
@@ -120,6 +127,33 @@ Read the file first to get exact content including whitespace."
             metadata,
         })
     }
+}
+
+/// Start offsets of the non-overlapping occurrences of `needle` (non-empty).
+fn find_matches(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(pos) = haystack[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+    {
+        out.push(from + pos);
+        from += pos + needle.len();
+    }
+    out
+}
+
+/// Replaces the `len` bytes at each of `matches` (ascending) with `new`.
+fn replace_at(content: &[u8], matches: &[usize], len: usize, new: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(content.len());
+    let mut from = 0;
+    for &at in matches {
+        out.extend_from_slice(&content[from..at]);
+        out.extend_from_slice(new);
+        from = at + len;
+    }
+    out.extend_from_slice(&content[from..]);
+    out
 }
 
 #[cfg(test)]
@@ -147,17 +181,12 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_edit_produces_diff_metadata() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("x.txt");
-        std::fs::write(&file, "line1\nline2\nline3\n").unwrap();
-
-        let ctx = ToolContext {
+    fn test_ctx(dir: &std::path::Path) -> ToolContext {
+        ToolContext {
             session_id: "s".into(),
             agent: "build".into(),
             agent_tools: vec![],
-            cwd: PathBufGuard(dir.path().to_path_buf()),
+            cwd: PathBufGuard(dir.to_path_buf()),
             abort: AbortSignal::new(),
             permission: Arc::new(PermissionEngine::default()),
             asker: Arc::new(AllowAsker),
@@ -178,7 +207,41 @@ mod tests {
             message_bus: None,
             shared_memory: None,
             delivery: Default::default(),
-        };
+        }
+    }
+
+    async fn edit(
+        dir: &std::path::Path,
+        old: &str,
+        new: &str,
+        all: bool,
+    ) -> Result<ToolResult, String> {
+        let args = json!({"path": "x.txt", "old_string": old, "new_string": new,
+                          "replace_all": all});
+        EditTool.execute(args, &test_ctx(dir)).await
+    }
+
+    #[tokio::test]
+    async fn test_edit_preserves_non_utf8_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.txt");
+        std::fs::write(&file, b"caf\xe9 foo\nfoo\n").unwrap();
+
+        // Inserting UTF-8 text would leave the file with mixed encodings.
+        assert!(edit(dir.path(), "foo", "\u{e7}", true).await.is_err());
+        assert!(edit(dir.path(), "foo", "bar", false).await.is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"caf\xe9 foo\nfoo\n");
+
+        edit(dir.path(), "foo", "bar", true).await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"caf\xe9 bar\nbar\n");
+    }
+
+    #[tokio::test]
+    async fn test_edit_produces_diff_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.txt");
+        std::fs::write(&file, "line1\nline2\nline3\n").unwrap();
+        let ctx = test_ctx(dir.path());
 
         let tool = EditTool;
         let result = tool
