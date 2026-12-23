@@ -28,6 +28,10 @@ pub struct ProjectConfig {
     /// (Linux filesystem sandbox applied to spawned shell processes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
+    /// Sections owned by other modules (e.g. `mcp`) or unknown to this version.
+    /// Kept so that saving a permission rule never drops them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ProjectConfig {
@@ -48,6 +52,14 @@ impl ProjectConfig {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
         serde_json::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))
+    }
+
+    /// Read-modify-write of the project config. A file that exists but cannot
+    /// be parsed is an error: it is never replaced by an empty config.
+    pub fn update(root: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
+        let mut config = Self::load_from(&Self::path(root))?;
+        change(&mut config);
+        config.save(root)
     }
 
     /// Persists the project config (pretty JSON).
@@ -137,6 +149,40 @@ mod tests {
         // ...while the lenient project loader falls back to empty.
         let c = ProjectConfig::load(d.path());
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn test_update_preserves_other_sections() {
+        use crate::harness::permission::Rule;
+        let d = tempfile::tempdir().unwrap();
+        let path = ProjectConfig::path(d.path());
+        std::fs::write(
+            &path,
+            r#"{"mcp": {"mcpServers": {"gh": {"command": "npx"}}}, "future": [1]}"#,
+        )
+        .unwrap();
+
+        ProjectConfig::update(d.path(), |c| {
+            c.permission.tools.insert("bash".into(), Rule::Allow);
+        })
+        .unwrap();
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["mcp"]["mcpServers"]["gh"]["command"], "npx");
+        assert_eq!(raw["future"][0], 1);
+        assert_eq!(raw["permission"]["tools"]["bash"], "allow");
+    }
+
+    #[test]
+    fn test_update_never_overwrites_a_corrupt_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = ProjectConfig::path(d.path());
+        let broken = r#"{"hooks": {"on_turn_end": [{"run": "x"}]},}"#;
+        std::fs::write(&path, broken).unwrap();
+
+        assert!(ProjectConfig::update(d.path(), |_| {}).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     }
 
     #[test]

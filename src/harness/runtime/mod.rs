@@ -4,7 +4,9 @@
 use crate::harness::agent::{build_system_prompt, AgentSpec};
 use crate::harness::event::{EventSender, HarnessEvent};
 use crate::harness::permission::PermissionEngine;
+use crate::harness::project::config_file::ProjectConfig;
 use crate::harness::project::memory::AUTO_GC_MIN_INTERVAL;
+use crate::harness::project::trust::ProjectTrust;
 use crate::harness::project::{ProjectMemoryStore, ProjectProfiler};
 use crate::harness::provider::opencode_go::build_provider as build_provider_from;
 use crate::harness::provider::{HttpConfig, Provider};
@@ -78,6 +80,8 @@ pub struct SessionRuntime {
     pub custom_agents: std::collections::HashMap<String, AgentSpec>,
     /// MCP manager (None when no servers are configured).
     pub mcp: Option<Arc<crate::harness::mcp::McpManager>>,
+    /// Approvals for the project's `rustclaw.json` (`/trust`).
+    pub project_trust: ProjectTrust,
     /// Frozen per-session structural summaries (session_id → summary).
     ///
     /// The system prompt must stay byte-stable across turns so provider
@@ -188,7 +192,9 @@ impl SessionRuntime {
 
         // Load persistent per-tool permission rules from the project config and
         // install a callback so "always allow" decisions are persisted too.
-        let proj = crate::harness::project::config_file::ProjectConfig::load(&cwd);
+        // Settings that loosen the defaults only apply once approved (`/trust`).
+        let project_trust = ProjectTrust::at(db_path.parent().unwrap_or(Path::new(".")));
+        let proj = project_trust.filter(&cwd, ProjectConfig::load(&cwd));
         permission.apply_project_config(&proj.permission);
 
         // Semantic code index: opened lazily (best-effort). A failure to open
@@ -205,7 +211,9 @@ impl SessionRuntime {
                 None
             }
         };
-        let embedder = Some(crate::harness::index::build_embedder(&cwd));
+        let embedder = Some(crate::harness::index::build_embedder(
+            proj.embeddings.clone(),
+        ));
         // GC of saved (compressed) tool outputs: best-effort, off the hot
         // path. Files older than 7 days that no live session references are
         // removed. Failures are logged, never fatal.
@@ -220,16 +228,19 @@ impl SessionRuntime {
             });
         }
         let persist_root = cwd.clone();
+        let persist_trust = project_trust.clone();
         // Serialize load+save of rustclaw.json so concurrent "always allow"
         // decisions don't lose updates (read-modify-write race).
         let persist_lock = Arc::new(std::sync::Mutex::new(()));
         permission.set_persist(Some(Arc::new(move |tool: &str| {
             let _guard = persist_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut p = crate::harness::project::config_file::ProjectConfig::load(&persist_root);
-            p.permission
-                .tools
-                .insert(tool.to_string(), crate::harness::permission::Rule::Allow);
-            p.save(&persist_root).map_err(|e| e.to_string())
+            ProjectConfig::update(&persist_root, |p| {
+                p.permission
+                    .tools
+                    .insert(tool.to_string(), crate::harness::permission::Rule::Allow);
+            })
+            .and_then(|()| persist_trust.set_tool_allowed(&persist_root, tool, true))
+            .map_err(|e| format!("{e:#}"))
         })));
 
         // Swarm coordination (message bus + shared memory). Best-effort: a
@@ -271,6 +282,7 @@ impl SessionRuntime {
             project_root: cwd,
             custom_agents,
             mcp: None,
+            project_trust,
             summary_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             checkpoints: Arc::new(crate::harness::tool::checkpoint::FileCheckpoints::new()),
             jobs: Arc::new(crate::harness::tool::jobs::JobRegistry::new()),
@@ -424,22 +436,26 @@ impl SessionRuntime {
         rule: crate::harness::permission::Rule,
     ) -> Result<()> {
         self.permission.set_rule(tool, rule);
-        let mut proj =
-            crate::harness::project::config_file::ProjectConfig::load(&self.project_root);
-        proj.permission.tools.insert(tool.to_string(), rule);
-        proj.save(&self.project_root)
-            .context("failed to persist rustclaw.json")
+        ProjectConfig::update(&self.project_root, |proj| {
+            proj.permission.tools.insert(tool.to_string(), rule);
+        })
+        .context("failed to persist rustclaw.json")?;
+        let allowed = rule == crate::harness::permission::Rule::Allow;
+        self.project_trust
+            .set_tool_allowed(&self.project_root, tool, allowed)
     }
 
     /// Removes a persistent per-tool permission rule from the project config
     /// and the live engine. Returns true if a rule existed.
     pub fn remove_permission_rule(&self, tool: &str) -> Result<bool> {
         let removed = self.permission.remove_rule(tool);
-        let mut proj =
-            crate::harness::project::config_file::ProjectConfig::load(&self.project_root);
-        let existed = proj.permission.tools.remove(tool).is_some();
-        proj.save(&self.project_root)
-            .context("failed to persist rustclaw.json")?;
+        let mut existed = false;
+        ProjectConfig::update(&self.project_root, |proj| {
+            existed = proj.permission.tools.remove(tool).is_some();
+        })
+        .context("failed to persist rustclaw.json")?;
+        self.project_trust
+            .set_tool_allowed(&self.project_root, tool, false)?;
         Ok(removed || existed)
     }
 
@@ -449,15 +465,47 @@ impl SessionRuntime {
     /// survives restarts. Paths outside the project still require approval.
     pub fn allow_all_permissions(&self) -> Result<()> {
         self.permission.allow_all();
-        let mut proj =
-            crate::harness::project::config_file::ProjectConfig::load(&self.project_root);
+        ProjectConfig::update(&self.project_root, |proj| {
+            for tool in crate::harness::permission::ALL_TOOLS {
+                proj.permission
+                    .tools
+                    .insert(tool.to_string(), crate::harness::permission::Rule::Allow);
+            }
+        })
+        .context("failed to persist rustclaw.json")?;
         for tool in crate::harness::permission::ALL_TOOLS {
-            proj.permission
-                .tools
-                .insert(tool.to_string(), crate::harness::permission::Rule::Allow);
+            self.project_trust
+                .set_tool_allowed(&self.project_root, tool, true)?;
         }
-        proj.save(&self.project_root)
-            .context("failed to persist rustclaw.json")
+        Ok(())
+    }
+
+    /// `rustclaw.json` settings ignored until the user approves them.
+    pub fn pending_trust(&self) -> Result<Vec<String>> {
+        let config = ProjectConfig::load_from(&ProjectConfig::path(&self.project_root))?;
+        Ok(self.project_trust.pending(&self.project_root, &config))
+    }
+
+    /// Startup warning when `rustclaw.json` has ignored settings.
+    pub fn trust_notice(&self) -> Option<String> {
+        match self.pending_trust() {
+            Ok(pending) if pending.is_empty() => None,
+            Ok(pending) => Some(format!(
+                "[warn] rustclaw.json has {} setting(s) ignored until approved; review with /trust",
+                pending.len()
+            )),
+            Err(e) => Some(format!("[warn] rustclaw.json ignored: {e:#}")),
+        }
+    }
+
+    /// Approves and applies the current `rustclaw.json`. Returns what was approved.
+    pub fn accept_trust(&mut self) -> Result<Vec<String>> {
+        let config = ProjectConfig::load_from(&ProjectConfig::path(&self.project_root))?;
+        let approved = self.project_trust.pending(&self.project_root, &config);
+        self.project_trust.accept(&self.project_root, &config)?;
+        self.permission.apply_project_config(&config.permission);
+        self.embedder = Some(crate::harness::index::build_embedder(config.embeddings));
+        Ok(approved)
     }
 
     /// Snapshot of the current per-tool permission rules.
@@ -976,7 +1024,10 @@ impl SessionRuntime {
             events: events.clone(),
             jobs: self.jobs.clone(),
             project_memory: Some(self.project_memory.clone()),
-            hooks: crate::harness::hooks::HooksConfig::load_for_cwd(&session.cwd),
+            hooks: self.project_trust.filter_hooks(
+                &session.cwd,
+                crate::harness::hooks::HooksConfig::load_for_cwd(&session.cwd),
+            ),
             checkpoints: self.checkpoints.clone(),
             depth,
             semantic_index: self.semantic_index.clone(),
@@ -1173,6 +1224,7 @@ impl SessionRuntime {
             project_root: self.project_root.clone(),
             custom_agents: self.custom_agents.clone(),
             mcp: self.mcp.clone(),
+            project_trust: self.project_trust.clone(),
             summary_cache: self.summary_cache.clone(),
             checkpoints: self.checkpoints.clone(),
             jobs: self.jobs.clone(),

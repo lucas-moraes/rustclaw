@@ -45,7 +45,7 @@ pub async fn handle(
                   /compact /theme [name|list] /usage /stats /memory /index /models /model <name> \
                   /provider <name> /provider add|rm|list /auth <provider> /settings /cursor \
                   /audio-settings /undo /diff /restore /fork [N] /apply-plan /image [path] \
-                  /copy-code /save-code /permissions /allow-all-permissions /mcp \
+                  /copy-code /save-code /permissions /allow-all-permissions /trust /mcp \
                   /record on|off|status /replay <file> /doctor /exit"
                     .to_string(),
             );
@@ -574,6 +574,7 @@ pub async fn handle(
                 },
             }
         }
+        "/trust" => permissions_cmd::handle_trust_cmd(runtime, arg, &mut out),
         "/permissions" | "/allow-all-permissions" => {
             permissions_cmd::handle_permissions_cmd(runtime, cmd, arg, &mut out)?;
         }

@@ -308,6 +308,9 @@ pub async fn run(config: crate::config::RuntimeConfig, cwd: std::path::PathBuf) 
         user_asker,
     )?;
     runtime.init_mcp().await;
+    if let Some(notice) = runtime.trust_notice() {
+        eprintln!("{notice}");
+    }
 
     // Reopen the most recently used session of this project when one exists;
     // otherwise start a fresh session.

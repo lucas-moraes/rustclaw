@@ -169,6 +169,7 @@ Simple prompt:
 | `/usage`                               | In/out tokens + session context window                                                    |
 | `/memory list\|rm\|clear\|promote\|gc` | Project memory (facts ranked by recency/usage)                                            |
 | `/permissions set\|rm <tool> <rule>`   | Per-tool permission rules (allow/ask/deny)                                                |
+| `/trust [accept]`                     | Reviews / approves `rustclaw.json` settings (hooks, `allow` rules, embeddings), ignored until accepted |
 | `/allow-all-permissions`               | Grants the harness full freedom to modify any project file (persisted in `rustclaw.json`) |
 | `/help` / `/exit`                      | Help / quit                                                                               |
 

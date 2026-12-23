@@ -17,26 +17,24 @@ pub use indexer::index_project;
 pub use search::search;
 pub use store::SemanticIndex;
 
-use std::path::Path;
 use std::sync::Arc;
 
 /// Builds the embedder for a project from its config.
 ///
 /// Resolution order:
-/// 1. `rustclaw.json` `embeddings` section (per-project).
+/// 1. `project`: the approved `rustclaw.json` `embeddings` section.
 /// 2. `RUSTCLAW_EMBED_*` env vars (base_url/api_key/model).
 /// 3. No backend → [`NullEmbedder`] (BM25-only search).
-pub fn build_embedder(cwd: &Path) -> Arc<dyn Embedder> {
-    if let Some(cfg) = embed_config_for(cwd) {
+pub fn build_embedder(project: Option<EmbedConfig>) -> Arc<dyn Embedder> {
+    if let Some(cfg) = resolve_embed_config(project) {
         return Arc::new(ApiEmbedder::new(cfg));
     }
     Arc::new(NullEmbedder)
 }
 
 /// Resolves an [`EmbedConfig`] from project config or env, if any.
-fn embed_config_for(cwd: &Path) -> Option<EmbedConfig> {
-    let proj = crate::harness::project::config_file::ProjectConfig::load(cwd);
-    if let Some(e) = proj.embeddings {
+fn resolve_embed_config(project: Option<EmbedConfig>) -> Option<EmbedConfig> {
+    if let Some(e) = project {
         if !e.base_url.is_empty() && !e.model.is_empty() {
             return Some(e);
         }
@@ -64,11 +62,10 @@ mod tests {
     #[test]
     fn test_no_config_yields_null_embedder() {
         let _env = crate::harness::testenv::lock();
-        let dir = tempfile::tempdir().unwrap();
         // Ensure env vars don't leak into the test.
         std::env::remove_var("RUSTCLAW_EMBED_BASE_URL");
         std::env::remove_var("RUSTCLAW_EMBED_MODEL");
-        let e = build_embedder(dir.path());
+        let e = build_embedder(None);
         assert_eq!(e.dim(), 0);
         assert_eq!(e.name(), "none");
     }

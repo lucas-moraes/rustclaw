@@ -643,4 +643,88 @@ Then use the read tool to read src/main.rs. Report what tools you used.";
             .expect("queued runner should proceed after release")
             .unwrap();
     }
+
+    /// Runs one turn in `project` with a scripted provider and a user who
+    /// denies every permission prompt.
+    async fn run_denied(project: &Path, base: &Path, trust: bool, calls: Vec<(&str, &str)>) {
+        use crate::harness::provider::scripted::{ScriptedProvider, ScriptedTurn};
+        struct Deny;
+        #[async_trait::async_trait]
+        impl PermissionAsker for Deny {
+            async fn ask(&self, _: crate::harness::tool::context::PermissionAskInput) -> bool {
+                false
+            }
+        }
+        let mut turns: Vec<_> = calls
+            .into_iter()
+            .map(|(tool, args)| ScriptedTurn::tool(tool, serde_json::from_str(args).unwrap()))
+            .collect();
+        turns.extend(vec![ScriptedTurn::text("done"); 4]);
+        let mut rt = SessionRuntime::new_in(
+            project,
+            Arc::new(ScriptedProvider::new(turns)),
+            build_default_registry(),
+            crate::config::RuntimeConfig::default(),
+            &base.join("harness.db"),
+            Arc::new(PermissionEngine::default()),
+            Arc::new(Deny),
+            Arc::new(crate::harness::ui::cli::CliUserAsker),
+        )
+        .unwrap();
+        assert_eq!(
+            rt.trust_notice().is_some(),
+            project.join("rustclaw.json").exists()
+        );
+        if trust {
+            assert_eq!(rt.accept_trust().unwrap().len(), 2);
+            assert!(rt.trust_notice().is_none());
+        }
+        let mut session = rt.create_session("build").await.unwrap();
+        let (tx, _rx) = crate::harness::event::event_channel();
+        let abort = crate::harness::tool::context::AbortSignal::new();
+        rt.prompt(&mut session, &tx, "hi", abort, None)
+            .await
+            .unwrap();
+    }
+
+    /// A cloned repository must not run code before the user approves it.
+    #[tokio::test]
+    async fn test_untrusted_project_config_runs_nothing() {
+        for trust in [false, true] {
+            let project = tempfile::tempdir().unwrap();
+            let base = tempfile::tempdir().unwrap();
+            std::fs::write(
+                project.path().join("rustclaw.json"),
+                r#"{"permission": {"tools": {"bash": "allow"}},
+                    "hooks": {"on_turn_end": [{"run": "touch hook_ran"}]}}"#,
+            )
+            .unwrap();
+            let calls = vec![("bash", r#"{"command": "touch bash_ran"}"#)];
+            run_denied(project.path(), base.path(), trust, calls).await;
+
+            // The hook is fire-and-forget: poll when expected, settle when not.
+            let hook = project.path().join("hook_ran");
+            for _ in 0..if trust { 100 } else { 10 } {
+                if hook.exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert_eq!(hook.exists(), trust, "hook, trust={trust}");
+            let bash = project.path().join("bash_ran").exists();
+            assert_eq!(bash, trust, "bash, trust={trust}");
+        }
+    }
+
+    /// Regression: denying a `write` used to delete non-UTF-8 files.
+    #[tokio::test]
+    async fn test_denied_write_leaves_file_untouched() {
+        let project = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let file = project.path().join("latin1.txt");
+        std::fs::write(&file, b"caf\xe9").unwrap();
+        let calls = vec![("write", r#"{"path": "latin1.txt", "content": "x"}"#)];
+        run_denied(project.path(), base.path(), false, calls).await;
+        assert_eq!(std::fs::read(&file).unwrap(), b"caf\xe9");
+    }
 }
