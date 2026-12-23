@@ -947,7 +947,10 @@ impl Provider for TruncatingProvider {
                 Ok(ProviderEvent::TextDelta(format!("partial {i}"))),
                 Ok(ProviderEvent::End {
                     stop_reason: Some("max_tokens".into()),
-                    usage: None,
+                    usage: Some(Usage {
+                        input_tokens: 1000,
+                        ..Default::default()
+                    }),
                 }),
             ]
         } else {
@@ -955,7 +958,10 @@ impl Provider for TruncatingProvider {
                 Ok(ProviderEvent::TextDelta("final answer".into())),
                 Ok(ProviderEvent::End {
                     stop_reason: Some("end_turn".into()),
-                    usage: None,
+                    usage: Some(Usage {
+                        input_tokens: 1000,
+                        ..Default::default()
+                    }),
                 }),
             ]
         };
@@ -1031,6 +1037,8 @@ async fn test_truncated_response_continues_instead_of_ending() {
         "expected 2 truncation continuations"
     );
     assert_eq!(outcome.final_text, "final answer");
+    // Three requests, each counted once (truncated ones used to count twice).
+    assert_eq!(outcome.usage.input_tokens, 3000);
     // The truncation notes were persisted.
     let notes = session
         .messages

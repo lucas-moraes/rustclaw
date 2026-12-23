@@ -410,8 +410,8 @@ impl SessionProcessor {
         }
     }
 
-    /// Shared turn-restart logic: budget check, restart note, event emission,
-    /// usage accumulation and watchdog reset. Returns `false` when the
+    /// Shared turn-restart logic: budget check, restart note, event emission
+    /// and watchdog reset. Returns `false` when the
     /// continuation budget is exhausted (caller should stop with `reason`).
     #[allow(clippy::too_many_arguments)]
     fn restart_turn(
@@ -420,16 +420,10 @@ impl SessionProcessor {
         reason: &str,
         label: &str,
         continuations: usize,
-        usage: &Usage,
-        total_usage: &mut Usage,
         iterations: &mut usize,
         turn_deadline: &mut tokio::time::Instant,
         turn_secs: u64,
     ) -> bool {
-        total_usage.input_tokens += usage.input_tokens;
-        total_usage.output_tokens += usage.output_tokens;
-        total_usage.cache_read_tokens += usage.cache_read_tokens;
-        total_usage.cache_write_tokens += usage.cache_write_tokens;
         // Note: push/persist of the restart note happen in the caller
         // (needs `&mut Session`).
         tracing::info!(
@@ -451,7 +445,7 @@ impl SessionProcessor {
 
     /// Applies a [`TurnDecision`] at the single point where the turn either
     /// stops or continues. On `Continue` it pushes/persists the note, restarts
-    /// the turn (usage accumulation + watchdog reset) and returns `true` so the
+    /// the turn (watchdog reset) and returns `true` so the
     /// caller can `continue 'turn`. On `Stop` it sets `final_text` and returns
     /// `false`.
     ///
@@ -465,8 +459,6 @@ impl SessionProcessor {
         session: &mut Session,
         final_text: &mut String,
         continuations: &mut usize,
-        usage: &Usage,
-        total_usage: &mut Usage,
         iterations: &mut usize,
         turn_deadline: &mut tokio::time::Instant,
         turn_secs: u64,
@@ -490,8 +482,6 @@ impl SessionProcessor {
                     &reason,
                     label,
                     *continuations,
-                    usage,
-                    total_usage,
                     iterations,
                     turn_deadline,
                     turn_secs,
@@ -659,6 +649,9 @@ impl SessionProcessor {
                     &ctx.abort,
                 )
                 .await;
+                // The only place that counts usage: every request is billed once,
+                // however the turn goes on from here.
+                total_usage.add_assign(usage);
                 if stream_aborted {
                     aborted = true;
                 }
@@ -689,8 +682,6 @@ impl SessionProcessor {
                             session,
                             &mut final_text,
                             &mut continuations,
-                            &usage,
-                            &mut total_usage,
                             &mut iterations,
                             &mut turn_deadline,
                             turn_secs,
@@ -701,11 +692,6 @@ impl SessionProcessor {
                     }
                     continue 'turn;
                 }
-
-                total_usage.input_tokens += usage.input_tokens;
-                total_usage.output_tokens += usage.output_tokens;
-                total_usage.cache_read_tokens += usage.cache_read_tokens;
-                total_usage.cache_write_tokens += usage.cache_write_tokens;
 
                 // Build assistant message.
                 let mut parts = Vec::new();
@@ -750,8 +736,6 @@ impl SessionProcessor {
                                 session,
                                 &mut final_text,
                                 &mut continuations,
-                                &usage,
-                                &mut total_usage,
                                 &mut iterations,
                                 &mut turn_deadline,
                                 turn_secs,
@@ -1011,8 +995,6 @@ impl SessionProcessor {
                     session,
                     &mut final_text,
                     &mut continuations,
-                    &Usage::default(),
-                    &mut total_usage,
                     &mut iterations,
                     &mut turn_deadline,
                     turn_secs,
