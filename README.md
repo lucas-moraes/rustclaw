@@ -54,7 +54,7 @@ The installer downloads the latest release, validates the SHA-256, copies it to 
 and adjusts PATH if needed. Specific version:
 
 ```bash
-RUSTCLAW_VERSION=v1.4.0 curl -fsSL .../install.sh | bash
+curl -fsSL .../install.sh | RUSTCLAW_VERSION=v1.5.0 bash
 ```
 
 The installer also installs [agent-desktop](https://github.com/vercel-labs/agent-desktop)
