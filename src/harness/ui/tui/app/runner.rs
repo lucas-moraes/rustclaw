@@ -258,7 +258,7 @@ pub async fn run_tui(
                     Ok(Ok((r, updated))) => {
                         let was_aborted = r.aborted;
                         app.session = updated;
-                        app.record_usage(r.usage, r.iterations);
+                        app.record_usage(r.usage, r.cost_usd, r.iterations);
                         app.running = false;
                         app.turn_started_at = None;
                         app.status_msg = None;

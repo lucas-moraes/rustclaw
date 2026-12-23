@@ -51,8 +51,8 @@ fn usage_spans(app: &App, t: &Theme, avail: usize) -> Vec<Span<'static>> {
         format!(" {}/{}", format_tokens(ctx), format_tokens(max)),
         Style::default().fg(t.text_bright),
     );
-    let session = app.session_cost();
-    let last = app.last_cost();
+    let session = app.session_cost_usd;
+    let last = app.last_cost_usd;
     let cost_text = if last > 0.0 {
         format!("  {} +{}", format_cost(session), format_cost(last))
     } else {

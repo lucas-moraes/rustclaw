@@ -56,6 +56,8 @@ pub struct PromptResult {
     pub final_text: String,
     pub iterations: usize,
     pub usage: crate::harness::provider::Usage,
+    /// Estimated cost of the turn at the model that served it.
+    pub cost_usd: f64,
     /// True when the turn was cancelled by the user (Esc / abort signal).
     pub aborted: bool,
 }
@@ -1046,16 +1048,19 @@ impl SessionRuntime {
 
         // 4. Run the processor turn.
         let turn_started = std::time::Instant::now();
+        // Tiered routing and custom agents can use another model than the main
+        // one; the cost below must be computed with the same model.
+        let model = agent
+            .model
+            .clone()
+            .unwrap_or_else(|| self.config.model.clone());
         let processor = SessionProcessor {
             provider: self.provider.clone(),
             registry: turn_registry.clone(),
             events: events.clone(),
             store: self.store.clone(),
             config: ProcessorConfig {
-                model: agent
-                    .model
-                    .clone()
-                    .unwrap_or_else(|| self.config.model.clone()),
+                model: model.clone(),
                 max_iterations: self.config.max_iterations,
                 max_context_tokens: self.config.max_context_tokens,
                 turn_timeout_secs: self.config.turn_timeout_secs as u64,
@@ -1117,7 +1122,7 @@ impl SessionRuntime {
         // Per-session metrics: record the turn (iterations, tokens, cost, wall
         // time) before persisting, so `/stats` can report and aggregate them.
         let turn_cost_usd = if usage.input_tokens + usage.output_tokens > 0 {
-            crate::harness::budget::turn_cost(&self.config.provider, &self.config.model, &usage)
+            crate::harness::budget::turn_cost(&self.config.provider, &model, &usage)
         } else {
             0.0
         };
@@ -1179,6 +1184,7 @@ impl SessionRuntime {
             final_text,
             iterations,
             usage,
+            cost_usd: turn_cost_usd,
             aborted,
             delivery: ctx.delivery.snapshot(),
         })

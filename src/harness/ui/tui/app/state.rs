@@ -103,6 +103,10 @@ pub struct App {
     pub last_usage: Usage,
     /// Cumulative tokens for the current UI session.
     pub session_usage: Usage,
+    /// Estimated cost of the last turn, at the model that served it.
+    pub last_cost_usd: f64,
+    /// Sum of the turn costs of this session.
+    pub session_cost_usd: f64,
     pub status_msg: Option<String>,
     /// Ephemeral bottom-right notification (copied text, attached image, …).
     /// Independent of `status_msg` so turn state is never clobbered.
@@ -421,6 +425,8 @@ impl App {
             last_iterations: 0,
             last_usage: Usage::default(),
             session_usage: Usage::default(),
+            last_cost_usd: 0.0,
+            session_cost_usd: 0.0,
             status_msg: None,
             toast: None,
             show_help: false,

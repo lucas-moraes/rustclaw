@@ -824,6 +824,43 @@ Then use the read tool to read src/main.rs. Report what tools you used.";
         (rt, provider)
     }
 
+    /// Regression: the cost always used the main model's price.
+    #[tokio::test]
+    async fn test_turn_cost_uses_the_model_that_served_it() {
+        let project = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let usage = crate::harness::provider::Usage {
+            input_tokens: 1_000_000,
+            ..Default::default()
+        };
+        let provider = Arc::new(crate::harness::provider::scripted::ScriptedProvider::new(
+            vec![
+                crate::harness::provider::scripted::ScriptedTurn::text("ok")
+                    .with_usage(1_000_000, 0),
+                crate::harness::provider::scripted::ScriptedTurn::text("ok")
+                    .with_usage(1_000_000, 0),
+            ],
+        ));
+        let (mut rt, _) = role_runtime(project.path(), base.path(), vec![], 0, 0);
+        rt.provider = provider;
+        rt.config.provider = "anthropic".into();
+        rt.config.model = "claude-opus-5-5".into();
+        rt.config.tiered_routing = true;
+        rt.config.tiered_cheap_model = "claude-haiku-5-5".into();
+        let (tx, _rx) = crate::harness::event::event_channel();
+        for (agent, model) in [("reason", "claude-haiku-5-5"), ("build", "claude-opus-5-5")] {
+            let mut session = rt.create_session(agent).await.unwrap();
+            let abort = crate::harness::tool::context::AbortSignal::new();
+            let result = rt
+                .prompt(&mut session, &tx, "hi", abort, None)
+                .await
+                .unwrap();
+            let expected = crate::harness::budget::turn_cost("anthropic", model, &usage);
+            assert!(expected > 0.0);
+            assert_eq!(result.cost_usd, expected, "{agent}");
+        }
+    }
+
     /// Regression: subagents kept their slot while waiting for their own
     /// children, so a full batch that delegated again never finished.
     #[tokio::test(flavor = "multi_thread")]

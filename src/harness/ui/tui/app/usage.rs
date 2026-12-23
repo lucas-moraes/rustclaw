@@ -5,17 +5,21 @@ use crate::harness::provider::{format_tokens, Usage};
 use super::state::App;
 
 impl App {
-    pub fn record_usage(&mut self, usage: Usage, iterations: usize) {
+    pub fn record_usage(&mut self, usage: Usage, cost_usd: f64, iterations: usize) {
         self.last_iterations = iterations;
         self.current_iteration = iterations;
         self.last_usage = usage;
         self.session_usage.add_assign(usage);
+        self.last_cost_usd = cost_usd;
+        self.session_cost_usd += cost_usd;
         self.mark_dirty();
     }
 
     pub fn reset_usage(&mut self) {
         self.last_usage = Usage::default();
         self.session_usage = Usage::default();
+        self.last_cost_usd = 0.0;
+        self.session_cost_usd = 0.0;
         self.last_iterations = 0;
     }
 
@@ -25,24 +29,6 @@ impl App {
 
     pub fn max_context_tokens(&self) -> usize {
         self.runtime.config.max_context_tokens
-    }
-
-    /// Estimated USD cost of the whole session at the current provider/model.
-    pub fn session_cost(&self) -> f64 {
-        crate::harness::provider::catalog::estimate_cost_cached(
-            &self.runtime.config.provider,
-            &self.runtime.config.model,
-            &self.session_usage,
-        )
-    }
-
-    /// Estimated USD cost of the last turn at the current provider/model.
-    pub fn last_cost(&self) -> f64 {
-        crate::harness::provider::catalog::estimate_cost_cached(
-            &self.runtime.config.provider,
-            &self.runtime.config.model,
-            &self.last_usage,
-        )
     }
 
     /// Multi-line usage report for `/usage` and turn summaries.
