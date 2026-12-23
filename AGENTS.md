@@ -149,7 +149,7 @@ src/
     │   ├── cursor.rs    # CursorTool: delega a tarefa ao Cursor CLI
     │   ├── env.rs jobs.rs truncate.rs
     │   └── mod.rs
-    ├── permission/mod.rs # allow/ask/deny engine
+    ├── permission/      # mod.rs: allow/ask/deny engine; sensitive.rs: segredos
     ├── project/       # Memória persistente do projeto
     │   ├── mod.rs
     │   ├── memory.rs  # ProjectMemoryStore (SQLite, facts CRUD, dedup, GC)
@@ -453,6 +453,10 @@ impl Tool for MyTool {
 - Tools mutáveis pedem confirmação no CLI (y/n/always)
 - `read` de arquivos em qualquer caminho é permitido por padrão; escrita fora
   do CWD → Ask
+- Arquivos que costumam guardar segredos (`permission/sensitive.rs`) pedem
+  permissão sempre em `read`/`grep`/`git_diff`, mesmo com "always allow"; `grep`
+  em diretório e o índice semântico os pulam. Tool nova que devolve conteúdo de
+  arquivo deve entrar em `CONTENT_TOOLS`
 - `deny` sempre vence; `/permissions set|rm` descarta o "always allow" da tool
 - `bash` roda sob Landlock apenas no Linux (`tool/sandbox.rs`); no macOS não há
   sandbox de filesystem. Cada comando `bash` não allow-listado cai em Ask.

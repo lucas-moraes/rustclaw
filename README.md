@@ -183,7 +183,8 @@ Destructive tools (`bash`, `write`, `edit`, `task`) ask for confirmation:
 ```
 
 `a`/`always` approves that tool for this project (saved to `rustclaw.json`). Writes outside the working directory
-always ask. `/permissions set <tool> deny` overrides an earlier `always`.
+always ask, and so does reading files that usually hold secrets (`.env`, `~/.ssh`, `*.pem`, `auth.json`, ...).
+Directory searches skip those files. `/permissions set <tool> deny` overrides an earlier `always`.
 
 To give the harness full freedom to modify **any project file** (without asking for
 confirmation on every tool), use `/allow-all-permissions`. It marks every tool as
