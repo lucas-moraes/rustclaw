@@ -92,6 +92,10 @@ pub async fn run_tui(
         }
     }
 
+    if let Some(notice) = app.runtime.trust_notice() {
+        app.add_system(&notice);
+    }
+
     // Warn (non-fatally) when the tavily tool service has no token: web_search
     // still works via the HTML fallback, but with lower quality. `/auth` sets it.
     if let Some(hint) = crate::harness::tool::web_search::tavily_status_hint() {

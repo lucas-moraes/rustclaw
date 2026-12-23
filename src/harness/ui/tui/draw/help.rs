@@ -142,6 +142,7 @@ fn commands(t: &crate::harness::ui::tui::theme::Theme) -> Vec<Line<'static>> {
             "grant all in-project permissions",
             t,
         ),
+        kv("/trust", "review · accept rustclaw.json settings", t),
         kv("/undo", "revert to before last prompt", t),
         kv("/mcp", "MCP servers: list · status · restart", t),
         kv(

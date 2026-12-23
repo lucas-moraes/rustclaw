@@ -10,6 +10,7 @@ pub mod memory;
 pub mod profiler;
 pub mod scoring;
 pub mod table;
+pub mod trust;
 
 pub use memory::ProjectMemoryStore;
 pub use profiler::ProjectProfiler;

@@ -133,7 +133,8 @@ src/
     │   ├── scoring.rs # Scoring/ranking de facts (recência+uso+BM25) + render
     │   ├── profiler.rs# ProjectContext, StackKind, análise de código
     │   ├── table.rs   # table_name() helper para nomes de tabela SQLite
-    │   └── config_file.rs # rustclaw.json per-project config
+    │   ├── config_file.rs # rustclaw.json per-project config
+    │   └── trust.rs   # /trust: aprova o que rustclaw.json afrouxa
     ├── mcp/          # MCP (Model Context Protocol) client
     │   ├── mod.rs    # McpManager (connect_all, status, restart, health)
     │   ├── config.rs # McpConfig (mcpServers) + load/merge global+projeto
@@ -356,6 +357,14 @@ impl Tool for MyTool {
 - `PermissionEngine` decide Allow/Ask/Deny por tool + path (fora do CWD → Ask)
 - Tools mutáveis pedem confirmação no CLI (y/n/always)
 - `deny` sempre vence; `/permissions set|rm` descarta o "always allow" da tool
+
+- **Trust do projeto** (`project/trust.rs`, `/trust`): o que **afrouxa** os
+  defaults no `rustclaw.json` (`allow`, `default: allow`, `hooks`, `embeddings`)
+  é ignorado até `/trust accept`. Aprovações = fingerprint (raiz + conteúdo) em
+  `<base_dir>/project_trust.json`; mudar um hook exige nova aprovação. `ask`/`deny`
+  sempre valem; "always allow" e `/permissions set` aprovam só aquela tool.
+- Para gravar `rustclaw.json`, use `ProjectConfig::update` (preserva `mcp` e
+  chaves desconhecidas; falha em JSON inválido em vez de sobrescrever).
 
 ### MCP (Model Context Protocol)
 - `McpManager` (`mcp/mod.rs`): `connect_all` paralelo no boot (falha de um

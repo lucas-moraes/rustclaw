@@ -1,4 +1,4 @@
-//! Permission commands: /permissions, /allow-all-permissions.
+//! Permission commands: /permissions, /allow-all-permissions, /trust.
 //!
 //! Extracted from `mod.rs`.
 
@@ -106,4 +106,30 @@ pub(crate) fn handle_permissions_cmd(
         _ => unreachable!("handle_permissions_cmd called with unknown cmd: {}", cmd),
     }
     Ok(())
+}
+
+/// `/trust` lists the `rustclaw.json` settings waiting for approval;
+/// `/trust accept` approves and applies them.
+pub(crate) fn handle_trust_cmd(runtime: &mut SessionRuntime, arg: &str, out: &mut Vec<String>) {
+    let (result, title, hint) = match arg {
+        "" | "list" => (
+            runtime.pending_trust(),
+            "rustclaw.json asks to (ignored until approved):",
+            Some("approve only if you trust this project: /trust accept"),
+        ),
+        "accept" => (runtime.accept_trust(), "approved for this project:", None),
+        _ => {
+            out.push("usage: /trust [list|accept]".to_string());
+            return;
+        }
+    };
+    match result {
+        Ok(items) if items.is_empty() => out.push("rustclaw.json: nothing to approve".to_string()),
+        Ok(items) => {
+            out.push(title.to_string());
+            out.extend(items.into_iter().map(|i| format!("  {i}")));
+            out.extend(hint.map(str::to_string));
+        }
+        Err(e) => out.push(format!("[error] {e:#}")),
+    }
 }

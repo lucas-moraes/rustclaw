@@ -37,8 +37,13 @@ impl McpTrustStore {
 
     /// Trust store at `<base_dir>/mcp_trust.json` (tests pass a temp dir).
     pub fn at(base_dir: &Path) -> Self {
+        Self::with_file(base_dir, TRUST_FILE)
+    }
+
+    /// Fingerprint store backed by another file of `base_dir` (project trust).
+    pub fn with_file(base_dir: &Path, file: &str) -> Self {
         Self {
-            path: base_dir.join(TRUST_FILE),
+            path: base_dir.join(file),
         }
     }
 

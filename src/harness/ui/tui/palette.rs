@@ -234,6 +234,13 @@ pub fn all_items() -> Vec<PaletteItem> {
             "/image",
         ),
         item(
+            "trust",
+            "/trust",
+            "Review / accept the project's rustclaw.json settings",
+            PaletteKind::Command,
+            "/trust",
+        ),
+        item(
             "mcp",
             "/mcp",
             "MCP servers: list / status / restart",
