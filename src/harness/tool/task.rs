@@ -161,6 +161,7 @@ impl Tool for TaskTool {
                     e.prompt.clone(),
                     ctx.events.clone(),
                     ctx.depth + 1,
+                    ctx.abort.clone(),
                 )
                 .await?;
             let label = agent_label(&e.agent, &outcome.effective_agent);
@@ -205,7 +206,9 @@ impl Tool for TaskTool {
                         Err("skipped (fail_fast: an earlier task failed)".to_string()),
                     );
                 }
-                let result = runner.run_task(agent, prompt, events, child_depth).await;
+                let result = runner
+                    .run_task(agent, prompt, events, child_depth, abort)
+                    .await;
                 if result.is_err() {
                     failed.store(true, Ordering::SeqCst);
                 }
@@ -311,6 +314,7 @@ mod tests {
             _prompt: String,
             _events: EventSender,
             _depth: usize,
+            _abort: crate::harness::tool::context::AbortSignal,
         ) -> Result<TaskOutcome, String> {
             let now = self
                 .concurrent
@@ -452,6 +456,7 @@ mod tests {
                 _prompt: String,
                 _events: EventSender,
                 _depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 Ok(TaskOutcome {
@@ -492,6 +497,7 @@ mod tests {
                 prompt: String,
                 _events: EventSender,
                 _depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 if prompt == "p0" {
                     return Err("boom".into());
@@ -531,6 +537,7 @@ mod tests {
                 _prompt: String,
                 _events: EventSender,
                 _depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 self.0
                     .lock()
@@ -577,6 +584,7 @@ mod tests {
             prompt: String,
             _events: EventSender,
             _depth: usize,
+            _abort: crate::harness::tool::context::AbortSignal,
         ) -> Result<TaskOutcome, String> {
             if prompt == "error" {
                 return Err("child failed".into());
@@ -672,6 +680,7 @@ mod tests {
                 _prompt: String,
                 _events: EventSender,
                 _depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 panic!("runner must not be called at max depth");
             }
@@ -696,6 +705,7 @@ mod tests {
                 _prompt: String,
                 _events: EventSender,
                 depth: usize,
+                _abort: crate::harness::tool::context::AbortSignal,
             ) -> Result<TaskOutcome, String> {
                 self.0.lock().unwrap_or_else(|e| e.into_inner()).push(depth);
                 Ok(TaskOutcome {

@@ -90,6 +90,7 @@ Then use the read tool to read src/main.rs. Report what tools you used.";
             _prompt: String,
             events: crate::harness::event::EventSender,
             _depth: usize,
+            _abort: crate::harness::tool::context::AbortSignal,
         ) -> Result<TaskOutcome, String> {
             // Emit a child event tagged with a fake child session id.
             let child_id = "child-1".to_string();
@@ -125,7 +126,13 @@ Then use the read tool to read src/main.rs. Report what tools you used.";
             seen: std::sync::Mutex::new(Vec::new()),
         };
         let outcome = runner
-            .run_task("explore".into(), "p".into(), tx.clone(), 1)
+            .run_task(
+                "explore".into(),
+                "p".into(),
+                tx.clone(),
+                1,
+                crate::harness::tool::context::AbortSignal::new(),
+            )
             .await
             .unwrap();
         assert_eq!(outcome.session_id, "child-1");
@@ -726,5 +733,156 @@ Then use the read tool to read src/main.rs. Report what tools you used.";
         let calls = vec![("write", r#"{"path": "latin1.txt", "content": "x"}"#)];
         run_denied(project.path(), base.path(), false, calls).await;
         assert_eq!(std::fs::read(&file).unwrap(), b"caf\xe9");
+    }
+
+    /// Answers by role: ROOT fans out to `fan_out`, MID delegates to LEAF, and
+    /// WRITER thinks for `delay` before writing `late.txt`.
+    struct RoleProvider {
+        fan_out: Vec<&'static str>,
+        delay: std::time::Duration,
+        writer_started: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for RoleProvider {
+        fn name(&self) -> &str {
+            "roles"
+        }
+        async fn complete(
+            &self,
+            _: &crate::harness::provider::LlmRequest,
+        ) -> anyhow::Result<crate::harness::provider::LlmResponse> {
+            unreachable!()
+        }
+        async fn stream(
+            &self,
+            req: &crate::harness::provider::LlmRequest,
+        ) -> anyhow::Result<crate::harness::provider::ProviderStream> {
+            use crate::harness::provider::scripted::{ScriptedProvider, ScriptedTurn};
+            let role = req.messages[0].text_content();
+            let turn = if req.messages.iter().any(|m| m.has_tool_calls()) {
+                ScriptedTurn::text("done")
+            } else if role.contains("ROOT") {
+                let tasks: Vec<_> = self
+                    .fan_out
+                    .iter()
+                    .map(|p| serde_json::json!({"description": p, "prompt": p, "agent": "build"}))
+                    .collect();
+                ScriptedTurn::tool(
+                    "task",
+                    serde_json::json!({"description": "batch", "tasks": tasks}),
+                )
+            } else if role.contains("MID") {
+                // Let every sibling take its slot before any of them delegates.
+                tokio::time::sleep(self.delay).await;
+                ScriptedTurn::tool(
+                    "task",
+                    serde_json::json!({"description": "leaf", "prompt": "LEAF"}),
+                )
+            } else if role.contains("WRITER") {
+                self.writer_started.notify_one();
+                tokio::time::sleep(self.delay).await;
+                ScriptedTurn::tool(
+                    "write",
+                    serde_json::json!({"path": "late.txt", "content": "x"}),
+                )
+            } else {
+                ScriptedTurn::text("leaf")
+            };
+            ScriptedProvider::new(vec![turn]).stream(req).await
+        }
+    }
+
+    fn role_runtime(
+        project: &Path,
+        base: &Path,
+        fan_out: Vec<&'static str>,
+        delay_ms: u64,
+        task_timeout_secs: u64,
+    ) -> (SessionRuntime, Arc<RoleProvider>) {
+        let provider = Arc::new(RoleProvider {
+            fan_out,
+            delay: std::time::Duration::from_millis(delay_ms),
+            writer_started: tokio::sync::Notify::new(),
+        });
+        let permission = Arc::new(PermissionEngine::default());
+        permission.allow_all();
+        let rt = SessionRuntime::new_in(
+            project,
+            provider.clone(),
+            build_default_registry(),
+            crate::config::RuntimeConfig {
+                task_timeout_secs,
+                ..Default::default()
+            },
+            &base.join("harness.db"),
+            permission.clone(),
+            Arc::new(crate::harness::ui::cli::CliAsker::new(permission)),
+            Arc::new(crate::harness::ui::cli::CliUserAsker),
+        )
+        .unwrap();
+        (rt, provider)
+    }
+
+    /// Regression: subagents kept their slot while waiting for their own
+    /// children, so a full batch that delegated again never finished.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_nested_subagents_do_not_deadlock() {
+        let project = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let (rt, _) = role_runtime(project.path(), base.path(), vec!["MID"; 6], 100, 0);
+        let mut session = rt.create_session("build").await.unwrap();
+        let (tx, _rx) = crate::harness::event::event_channel();
+        let abort = crate::harness::tool::context::AbortSignal::new();
+        let run = rt.prompt(&mut session, &tx, "ROOT", abort, None);
+        tokio::time::timeout(std::time::Duration::from_secs(20), run)
+            .await
+            .expect("nested subagents deadlocked")
+            .unwrap();
+        assert_eq!(rt.subagent_scheduler.running(), 0, "every slot is returned");
+    }
+
+    /// Regression: a subagent kept working after Esc because it had its own, never aborted, signal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_abort_stops_running_subagents() {
+        let project = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let (rt, provider) = role_runtime(project.path(), base.path(), vec!["WRITER"; 2], 500, 0);
+        let mut session = rt.create_session("build").await.unwrap();
+        let (tx, _rx) = crate::harness::event::event_channel();
+        let abort = crate::harness::tool::context::AbortSignal::new();
+        let run = rt.prompt(&mut session, &tx, "ROOT", abort.clone(), None);
+        let esc = async {
+            provider.writer_started.notified().await;
+            abort.abort();
+        };
+        let (result, ()) = tokio::join!(run, esc);
+        assert!(result.unwrap().aborted);
+
+        // Well past the writer's delay: nothing may be written any more.
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(!project.path().join("late.txt").exists());
+        assert_eq!(rt.subagent_scheduler.running(), 0, "every slot is returned");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_task_timeout_stops_the_subagent() {
+        let project = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let (rt, _) = role_runtime(project.path(), base.path(), vec!["WRITER"; 2], 1500, 1);
+        let mut session = rt.create_session("build").await.unwrap();
+        let (tx, _rx) = crate::harness::event::event_channel();
+        let abort = crate::harness::tool::context::AbortSignal::new();
+        let result = rt
+            .prompt(&mut session, &tx, "ROOT", abort, None)
+            .await
+            .unwrap();
+        assert!(
+            !result.aborted,
+            "a subagent timeout must not abort the root"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(!project.path().join("late.txt").exists());
+        assert_eq!(rt.subagent_scheduler.running(), 0);
     }
 }

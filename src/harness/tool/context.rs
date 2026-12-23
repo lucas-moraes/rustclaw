@@ -14,6 +14,8 @@ use std::sync::Arc;
 pub struct AbortSignal {
     flag: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
+    /// Signal this one derives from: aborting it aborts this one too.
+    parent: Option<Arc<AbortSignal>>,
 }
 
 impl AbortSignal {
@@ -21,7 +23,22 @@ impl AbortSignal {
         Self {
             flag: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(tokio::sync::Notify::new()),
+            parent: None,
         }
+    }
+
+    /// A signal that fires with `self` but can also be aborted on its own,
+    /// without affecting `self` (e.g. one subagent hitting its timeout).
+    pub fn child(&self) -> Self {
+        Self {
+            parent: Some(Arc::new(self.clone())),
+            ..Self::new()
+        }
+    }
+
+    /// This signal followed by its ancestors.
+    fn chain(&self) -> impl Iterator<Item = &AbortSignal> {
+        std::iter::successors(Some(self), |s| s.parent.as_deref())
     }
 
     pub fn abort(&self) {
@@ -30,20 +47,25 @@ impl AbortSignal {
     }
 
     pub fn is_aborted(&self) -> bool {
-        self.flag.load(Ordering::SeqCst)
+        self.chain().any(|s| s.flag.load(Ordering::SeqCst))
     }
 
     /// Resolves when the signal is aborted. If already aborted, resolves
     /// immediately. Used to make sleeps/waits abort-aware.
     pub async fn wait(&self) {
-        if self.is_aborted() {
+        futures_util::future::select_all(self.chain().map(|s| Box::pin(s.wait_own()))).await;
+    }
+
+    /// `wait` for this signal's own flag, ignoring its ancestors.
+    async fn wait_own(&self) {
+        if self.flag.load(Ordering::SeqCst) {
             return;
         }
         let notified = self.notify.notified();
         tokio::pin!(notified);
         // Re-check to avoid a lost-wakeup race between the check above and
         // registering the notification.
-        if self.is_aborted() {
+        if self.flag.load(Ordering::SeqCst) {
             return;
         }
         notified.await;
@@ -92,12 +114,15 @@ pub trait SubagentRunner: Send + Sync {
     /// `depth` is the nesting depth of the *child* (root agent = 0, its
     /// subagents = 1, and so on). The runner propagates `depth + 1` to any
     /// subagent the child itself spawns.
+    ///
+    /// `abort` is the caller's signal: aborting it stops the child as well.
     async fn run_task(
         &self,
         agent: String,
         prompt: String,
         events: crate::harness::event::EventSender,
         depth: usize,
+        abort: AbortSignal,
     ) -> Result<TaskOutcome, String>;
 }
 
@@ -238,4 +263,27 @@ fn extract_path(args: &Value) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_child_signal_follows_parent_but_not_the_reverse() {
+        let root = AbortSignal::new();
+        let (a, b) = (root.child(), root.child());
+        a.abort();
+        assert!(a.is_aborted() && !root.is_aborted() && !b.is_aborted());
+
+        // A grandchild already waiting wakes up when the root is aborted.
+        let grandchild = b.child();
+        let waiter = tokio::spawn(async move { grandchild.wait().await });
+        tokio::task::yield_now().await;
+        root.abort();
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+            .await
+            .expect("must wake up")
+            .unwrap();
+    }
 }

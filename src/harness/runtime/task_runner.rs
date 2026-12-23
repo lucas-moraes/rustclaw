@@ -1,9 +1,9 @@
 //! Subagent task runner: spawns child sessions through the runtime.
 
-use super::scheduler::SubagentScheduler;
+use super::scheduler::{AgentSlot, SubagentScheduler};
 use super::SessionRuntime;
 use crate::harness::event::{EventReceiver, EventSender, HarnessEvent, SubagentInfo};
-use crate::harness::tool::context::{SubagentRunner, TaskOutcome};
+use crate::harness::tool::context::{AbortSignal, SubagentRunner, TaskOutcome};
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,10 +32,14 @@ struct ChildRunGuard {
     events: EventSender,
     session_id: String,
     fallback: String,
+    /// The child's own signal. Tools run in detached tasks, so dropping the run
+    /// future (timeout, cancellation) is not enough to stop them.
+    abort: AbortSignal,
 }
 
 impl Drop for ChildRunGuard {
     fn drop(&mut self) {
+        self.abort.abort();
         let _ = self.events.send(HarnessEvent::RunFinished {
             session_id: self.session_id.clone(),
             parent_session_id: None,
@@ -91,11 +95,44 @@ impl SubagentRunner for TaskRunner {
         prompt: String,
         events: crate::harness::event::EventSender,
         depth: usize,
+        abort: AbortSignal,
     ) -> Result<TaskOutcome, String> {
-        // Wait for a global slot before touching the provider. The permit is
-        // held for the whole run and released on drop (including on error).
-        let _slot = self.scheduler.acquire().await;
+        // The calling agent is idle while it waits for this child, so it lends
+        // its slot back; holding it could starve the child forever.
+        let parent_slot = self.runtime.agent_slot.as_ref();
+        if let Some(parent) = parent_slot {
+            parent.suspend().await;
+        }
+        // Wait for a global slot before touching the provider.
+        let result = match AgentSlot::acquire(&self.scheduler, &abort).await {
+            Some(slot) => {
+                let slot = Arc::new(slot);
+                let result = self
+                    .run_in_slot(agent, prompt, events, depth, &abort, slot.clone())
+                    .await;
+                slot.release().await;
+                result
+            }
+            None => Err("aborted".to_string()),
+        };
+        if let Some(parent) = parent_slot {
+            parent.resume(&abort).await;
+        }
+        result
+    }
+}
 
+impl TaskRunner {
+    /// Runs the child session while holding `slot`.
+    async fn run_in_slot(
+        &self,
+        agent: String,
+        prompt: String,
+        events: EventSender,
+        depth: usize,
+        abort: &AbortSignal,
+        slot: Arc<AgentSlot>,
+    ) -> Result<TaskOutcome, String> {
         // Resolve agent to allow "reason" by default.
         let agent = if agent.is_empty() {
             crate::harness::agent::builtin::REASON
@@ -132,6 +169,7 @@ impl SubagentRunner for TaskRunner {
             events: child_tx.clone(),
             session_id: child.id.clone(),
             fallback: "Subagent cancelled before completion".into(),
+            abort: abort.child(),
         };
         let _ = child_tx.send(HarnessEvent::RunStarted {
             session_id: child.id.clone(),
@@ -159,11 +197,13 @@ before assuming you are alone.\n\
         );
 
         let started = std::time::Instant::now();
-        let run_fut = self.runtime.prompt_at_depth(
+        let mut runtime = self.runtime.clone_shareable();
+        runtime.agent_slot = Some(slot);
+        let run_fut = runtime.prompt_at_depth(
             &mut child,
             &child_tx,
             &prompt,
-            crate::harness::tool::context::AbortSignal::new(),
+            run_guard.abort.clone(),
             None,
             depth,
         );
@@ -192,6 +232,9 @@ before assuming you are alone.\n\
         let _ = relay.await;
 
         let result = result?;
+        if result.aborted {
+            return Err("aborted".to_string());
+        }
         Ok(TaskOutcome {
             final_text: result.final_text,
             session_id: child.id.clone(),
@@ -201,9 +244,7 @@ before assuming you are alone.\n\
             delivery: result.delivery,
         })
     }
-}
 
-impl TaskRunner {
     fn runtime_current_cwd(&self) -> PathBuf {
         self.runtime.project_root.clone()
     }

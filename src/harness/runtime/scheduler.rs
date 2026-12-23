@@ -6,11 +6,17 @@
 //! owns a single process-wide semaphore so every subagent — from any batch, at
 //! any depth — queues behind the same limit.
 //!
+//! A subagent waiting for its own children does no work, so it gives its slot
+//! back meanwhile (see [`AgentSlot`]). Otherwise parents could take every slot
+//! while their children queue behind them forever.
+//!
 //! Queueing is fair (tokio's semaphore is FIFO), so a batch of 4 does not
 //! starve a single task submitted later.
 
 use std::sync::Arc;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+
+use crate::harness::tool::context::AbortSignal;
 
 /// Default cap on subagents running at the same time, process-wide.
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
@@ -63,6 +69,62 @@ impl SubagentScheduler {
             .acquire_owned()
             .await
             .expect("subagent scheduler semaphore is never closed")
+    }
+}
+
+/// The slot of one running subagent, lent back while it waits for children.
+pub struct AgentSlot {
+    scheduler: SubagentScheduler,
+    state: Mutex<SlotState>,
+}
+
+struct SlotState {
+    permit: Option<OwnedSemaphorePermit>,
+    /// Children currently being waited for (`task` calls may run in parallel).
+    children: usize,
+}
+
+impl AgentSlot {
+    /// Waits for a free slot. `None` when aborted first.
+    pub async fn acquire(scheduler: &SubagentScheduler, abort: &AbortSignal) -> Option<Self> {
+        let permit = tokio::select! {
+            biased;
+            _ = abort.wait() => return None,
+            permit = scheduler.acquire() => permit,
+        };
+        Some(Self {
+            scheduler: scheduler.clone(),
+            state: Mutex::new(SlotState {
+                permit: Some(permit),
+                children: 0,
+            }),
+        })
+    }
+
+    /// The owner starts waiting for a child: its slot becomes available.
+    pub async fn suspend(&self) {
+        let mut state = self.state.lock().await;
+        state.children += 1;
+        state.permit = None;
+    }
+
+    /// A child finished. After the last one the owner queues for a slot again
+    /// before it resumes work (unless aborted: it is about to stop anyway).
+    pub async fn resume(&self, abort: &AbortSignal) {
+        let mut state = self.state.lock().await;
+        state.children = state.children.saturating_sub(1);
+        if state.children == 0 {
+            state.permit = tokio::select! {
+                biased;
+                _ = abort.wait() => None,
+                permit = self.scheduler.acquire() => Some(permit),
+            };
+        }
+    }
+
+    /// Frees the slot for good, even if clones of the owner's state survive.
+    pub async fn release(&self) {
+        self.state.lock().await.permit = None;
     }
 }
 

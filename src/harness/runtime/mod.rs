@@ -114,6 +114,9 @@ pub struct SessionRuntime {
     /// Process-wide subagent concurrency limiter, shared by every `TaskRunner`
     /// so parallel batches and nested spawns queue behind the same cap.
     pub subagent_scheduler: crate::harness::runtime::scheduler::SubagentScheduler,
+    /// Scheduler slot of the subagent this runtime clone runs. `None` for the
+    /// root agent, which does not take a slot.
+    pub agent_slot: Option<Arc<crate::harness::runtime::scheduler::AgentSlot>>,
 }
 
 impl SessionRuntime {
@@ -296,6 +299,7 @@ impl SessionRuntime {
             message_bus,
             shared_memory,
             subagent_scheduler: crate::harness::runtime::scheduler::SubagentScheduler::default(),
+            agent_slot: None,
         })
     }
 
@@ -1236,6 +1240,7 @@ impl SessionRuntime {
             message_bus: self.message_bus.clone(),
             shared_memory: self.shared_memory.clone(),
             subagent_scheduler: self.subagent_scheduler.clone(),
+            agent_slot: self.agent_slot.clone(),
         }
     }
 
