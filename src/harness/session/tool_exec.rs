@@ -88,10 +88,12 @@ pub async fn execute_tool_calls(
             .await;
     }
 
-    // R6: capture the pre-iteration state of every file a *mutable* tool call
-    // is about to touch, so the whole batch can be rolled back if it fails
-    // entirely. Conservative: only files targeted by write/edit participate.
-    let iteration_snapshot = IterationSnapshot::capture(&pending, ctx.cwd.path());
+    // R6: pre-iteration state of every file a *mutable* tool call touches, so
+    // the whole batch can be rolled back if it fails entirely. Each call adds
+    // its file right before running: a denied or blocked call never touched
+    // anything, so its file (which the user may be editing) is left alone.
+    let iteration_snapshot =
+        std::sync::Arc::new(std::sync::Mutex::new(IterationSnapshot::default()));
 
     // Delivery tracking: the revision *before* this batch. Any verification
     // that started in this batch is stamped with it, so a mutation recorded
@@ -117,6 +119,7 @@ pub async fn execute_tool_calls(
             continue;
         }
         let registry = processor.registry.clone();
+        let snapshot = iteration_snapshot.clone();
         let mut ctx2 = ctx.clone();
         ctx2.session_id = session.id.clone();
         join_set.spawn(async move {
@@ -137,6 +140,11 @@ pub async fn execute_tool_calls(
                         .await
                         {
                             Ok(()) => {
+                                snapshot.lock().unwrap_or_else(|e| e.into_inner()).capture(
+                                    &name,
+                                    &input,
+                                    ctx2.cwd.path(),
+                                );
                                 // Catch panics so one broken tool does
                                 // not contaminate the rest of the batch
                                 // (JoinSet would otherwise lose the
@@ -369,7 +377,10 @@ pub async fn execute_tool_calls(
             .collect();
         let any_succeeded = mutable.iter().any(|t| t.status == ToolStatus::Completed);
         if !mutable.is_empty() && !any_succeeded {
-            let restored = iteration_snapshot.rollback();
+            let restored = iteration_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .rollback();
             if !restored.is_empty() {
                 tracing::warn!(
                     "iteration rollback: all {} mutable tool call(s) failed; restored {} file(s) \
@@ -548,25 +559,28 @@ fn mutable_target_path(
 /// touch. Restoring writes back the captured content (or deletes a file that
 /// did not exist), independent of the session-wide `FileCheckpoints` (which
 /// keeps the *pre-agent* state for `/restore`).
+#[derive(Default)]
 struct IterationSnapshot {
-    /// path -> prior content (`None` = file did not exist).
-    files: Vec<(std::path::PathBuf, Option<String>)>,
+    /// path -> prior bytes (`None` = file did not exist).
+    files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
 }
 
 impl IterationSnapshot {
-    fn capture(pending: &[(String, String, serde_json::Value)], cwd: &std::path::Path) -> Self {
-        let mut files = Vec::new();
-        for (_id, name, input) in pending {
-            let Some(path) = mutable_target_path(name, input, cwd) else {
-                continue;
-            };
-            if files.iter().any(|(p, _)| p == &path) {
-                continue;
-            }
-            let prior = std::fs::read_to_string(&path).ok();
-            files.push((path, prior));
+    /// Records the current state of the file `name` is about to touch. Only the
+    /// first capture of a path counts. A file that exists but cannot be read is
+    /// skipped: treating it as missing would delete it on rollback.
+    fn capture(&mut self, name: &str, input: &serde_json::Value, cwd: &std::path::Path) {
+        let Some(path) = mutable_target_path(name, input, cwd) else {
+            return;
+        };
+        if self.files.iter().any(|(p, _)| p == &path) {
+            return;
         }
-        Self { files }
+        match std::fs::read(&path) {
+            Ok(bytes) => self.files.push((path, Some(bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.files.push((path, None)),
+            Err(e) => tracing::warn!("no rollback snapshot for {}: {e}", path.display()),
+        }
     }
 
     /// Restores every captured file. Returns the paths actually restored.
@@ -611,8 +625,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn pending(name: &str, input: serde_json::Value) -> Vec<(String, String, serde_json::Value)> {
-        vec![("t1".to_string(), name.to_string(), input)]
+    fn captured(name: &str, path: &std::path::Path) -> IterationSnapshot {
+        let mut snap = IterationSnapshot::default();
+        snap.capture(
+            name,
+            &json!({"path": path.to_str().unwrap()}),
+            std::path::Path::new("/"),
+        );
+        snap
     }
 
     #[test]
@@ -633,10 +653,7 @@ mod tests {
         let file = dir.path().join("a.rs");
         std::fs::write(&file, "original").unwrap();
 
-        let snap = IterationSnapshot::capture(
-            &pending("write", json!({"path": file.to_str().unwrap()})),
-            dir.path(),
-        );
+        let snap = captured("write", &file);
         // Simulate a failed edit that still changed the file.
         std::fs::write(&file, "broken").unwrap();
 
@@ -650,10 +667,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("new.rs");
         // File does not exist at capture time.
-        let snap = IterationSnapshot::capture(
-            &pending("write", json!({"path": file.to_str().unwrap()})),
-            dir.path(),
-        );
+        let snap = captured("write", &file);
         // A failed write created it anyway.
         std::fs::write(&file, "created").unwrap();
 
@@ -663,10 +677,28 @@ mod tests {
     }
 
     #[test]
+    fn test_rollback_restores_non_utf8_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("latin1.txt");
+        std::fs::write(&file, b"caf\xe9").unwrap();
+        let snap = captured("write", &file);
+        std::fs::write(&file, "broken").unwrap();
+        snap.rollback();
+        assert_eq!(std::fs::read(&file).unwrap(), b"caf\xe9");
+    }
+
+    #[test]
+    fn test_unreadable_target_is_never_deleted() {
+        // A directory exists but cannot be read as a file.
+        let dir = tempfile::tempdir().unwrap();
+        let snap = captured("write", dir.path());
+        assert!(snap.files.is_empty());
+    }
+
+    #[test]
     fn test_capture_ignores_non_mutable_tools() {
         let dir = tempfile::tempdir().unwrap();
-        let snap =
-            IterationSnapshot::capture(&pending("read", json!({"path": "a.rs"})), dir.path());
+        let snap = captured("read", &dir.path().join("a.rs"));
         assert!(snap.files.is_empty());
         assert!(snap.rollback().is_empty());
     }
@@ -676,19 +708,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.rs");
         std::fs::write(&file, "v1").unwrap();
-        let pending = vec![
-            (
-                "t1".to_string(),
-                "write".to_string(),
-                json!({"path": file.to_str().unwrap()}),
-            ),
-            (
-                "t2".to_string(),
-                "edit".to_string(),
-                json!({"path": file.to_str().unwrap()}),
-            ),
-        ];
-        let snap = IterationSnapshot::capture(&pending, dir.path());
+        let mut snap = captured("write", &file);
+        std::fs::write(&file, "v2").unwrap();
+        snap.capture("edit", &json!({"path": file.to_str().unwrap()}), dir.path());
         assert_eq!(snap.files.len(), 1, "same path captured once");
     }
 
