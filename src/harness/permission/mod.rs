@@ -4,7 +4,8 @@
 //! - read-only tools (read/glob/grep/todo_read/...) => Allow, anywhere on disk
 //! - mutating tools (write/edit/bash) => Ask
 //! - paths outside the session cwd => escalated to Ask for mutating tools;
-//!   read-only tools stay Allow (see `READ_TOOLS`).
+//!   read-only tools stay Allow (see `READ_TOOLS`)
+//! - an explicit deny always wins
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -224,10 +225,13 @@ impl PermissionEngine {
     /// (see `check`), so this never grants access beyond the project root.
     pub fn allow_all(&self) {
         let mut always = self.always_allow.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
         for t in ALL_TOOLS {
             always.insert(t.to_string());
+            // Replaces an earlier deny, which would otherwise win.
+            rules.insert(t.to_string(), Rule::Allow);
         }
-        drop(always);
+        drop((always, rules));
         *self.default.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rule::Allow);
     }
 
@@ -244,21 +248,35 @@ impl PermissionEngine {
         v
     }
 
-    /// Sets a per-tool rule in memory (used by `/permissions set`).
+    /// Sets a per-tool rule in memory (used by `/permissions set`). It replaces
+    /// an earlier "always allow" for the tool.
     pub fn set_rule(&self, tool: &str, rule: Rule) {
+        self.forget_always(tool);
         self.rules
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(tool.to_string(), rule);
     }
 
-    /// Removes a per-tool rule, falling back to the default (used by `/permissions rm`).
+    /// Removes a per-tool rule and any "always allow", falling back to the
+    /// builtin rule or, without one, to the default (used by `/permissions rm`).
+    /// Returns whether anything changed.
     pub fn remove_rule(&self, tool: &str) -> bool {
-        self.rules
+        let was_always = self.forget_always(tool);
+        let builtin = PermissionConfig::with_defaults().tools.get(tool).copied();
+        let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = match builtin {
+            Some(rule) => rules.insert(tool.to_string(), rule),
+            None => rules.remove(tool),
+        };
+        was_always || previous != builtin
+    }
+
+    fn forget_always(&self, tool: &str) -> bool {
+        self.always_allow
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(tool)
-            .is_some()
     }
 
     /// Resolves the decision for `tool` with optional `path` (absolute).
@@ -266,7 +284,7 @@ impl PermissionEngine {
     /// "always allow" cached for the tool — so "a" (always) only grants
     /// blanket permission for files inside the project.
     pub fn check(&self, tool: &str, path: Option<&str>, cwd: &Path) -> PermissionDecision {
-        // Explicit "always allow" wins for this run, but only inside the cwd.
+        // "Always allow" wins over Ask for this run, but only inside the cwd.
         let always = self
             .always_allow
             .lock()
@@ -286,6 +304,9 @@ impl PermissionEngine {
             .copied()
             .unwrap_or(Rule::Ask);
 
+        if rule == Rule::Deny {
+            return PermissionDecision::Deny;
+        }
         // Paths outside the workspace escalate to Ask (unless denied) for
         // tools that can mutate or execute. Read-only tools are exempt: reading
         // a log or config outside the project is safe and should never prompt.
@@ -299,9 +320,6 @@ impl PermissionEngine {
             let abs = canonicalize_best_effort(Path::new(p));
             let root = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
             if !abs.starts_with(&root) {
-                if rule == Rule::Deny {
-                    return PermissionDecision::Deny;
-                }
                 return PermissionDecision::Ask;
             }
         }
@@ -621,6 +639,36 @@ mod tests {
         assert!(engine.remove_rule("bash"));
         assert_eq!(engine.check("bash", None, cwd), PermissionDecision::Ask);
         assert!(!engine.remove_rule("bash"));
+    }
+
+    /// Regression: a cached "always allow" kept winning over later rules.
+    #[test]
+    fn test_later_rules_override_always_allow() {
+        let engine = PermissionEngine::default();
+        let cwd = Path::new("/proj");
+        engine.set_always_allow("bash");
+        engine.set_rule("bash", Rule::Deny);
+        assert_eq!(engine.check("bash", None, cwd), PermissionDecision::Deny);
+        engine.set_always_allow("write");
+        engine.set_rule("write", Rule::Ask);
+        assert_eq!(engine.check("write", None, cwd), PermissionDecision::Ask);
+        engine.set_always_allow("edit");
+        assert!(engine.remove_rule("edit"));
+        assert_eq!(engine.check("edit", None, cwd), PermissionDecision::Ask);
+
+        // A deny from the project config wins as well.
+        engine.set_always_allow("task");
+        engine.apply_project_config(&PermissionConfig {
+            tools: HashMap::from([("task".to_string(), Rule::Deny)]),
+            default: None,
+        });
+        assert_eq!(engine.check("task", None, cwd), PermissionDecision::Deny);
+
+        // Granting everything lifts a deny; revoking one tool asks again.
+        engine.allow_all();
+        assert_eq!(engine.check("bash", None, cwd), PermissionDecision::Allow);
+        assert!(engine.remove_rule("bash"));
+        assert_eq!(engine.check("bash", None, cwd), PermissionDecision::Ask);
     }
 
     #[test]

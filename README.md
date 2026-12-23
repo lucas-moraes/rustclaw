@@ -182,7 +182,8 @@ Destructive tools (`bash`, `write`, `edit`, `task`) ask for confirmation:
   allow? [y]es/[n]o/[a]lways:
 ```
 
-`a`/`always` approves the tool for the rest of the session. Paths outside the working directory are always escalated to `ask`.
+`a`/`always` approves that tool for this project (saved to `rustclaw.json`). Writes outside the working directory
+always ask. `/permissions set <tool> deny` overrides an earlier `always`.
 
 To give the harness full freedom to modify **any project file** (without asking for
 confirmation on every tool), use `/allow-all-permissions`. It marks every tool as

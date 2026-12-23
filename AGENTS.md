@@ -453,6 +453,7 @@ impl Tool for MyTool {
 - Tools mutáveis pedem confirmação no CLI (y/n/always)
 - `read` de arquivos em qualquer caminho é permitido por padrão; escrita fora
   do CWD → Ask
+- `deny` sempre vence; `/permissions set|rm` descarta o "always allow" da tool
 - `bash` roda sob Landlock apenas no Linux (`tool/sandbox.rs`); no macOS não há
   sandbox de filesystem. Cada comando `bash` não allow-listado cai em Ask.
 

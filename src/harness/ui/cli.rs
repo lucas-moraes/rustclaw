@@ -11,29 +11,21 @@ use anyhow::Result;
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct CliAsker {
     pub engine: Arc<PermissionEngine>,
-    always: AtomicBool,
 }
 
 impl CliAsker {
     pub fn new(engine: Arc<PermissionEngine>) -> Self {
-        Self {
-            engine,
-            always: AtomicBool::new(false),
-        }
+        Self { engine }
     }
 }
 
 #[async_trait::async_trait]
 impl PermissionAsker for CliAsker {
     async fn ask(&self, request: PermissionAskInput) -> bool {
-        if self.always.load(Ordering::Relaxed) {
-            return true;
-        }
         let tool = request.tool.clone();
         let answer = blocking_read_line(move || {
             eprint!("\n[permission] {} ", request.tool);
@@ -46,7 +38,7 @@ impl PermissionAsker for CliAsker {
         match parse_permission_response(answer) {
             CliPermissionResponse::Once => true,
             CliPermissionResponse::Always => {
-                self.always.store(true, Ordering::Relaxed);
+                // The engine remembers it for this tool only.
                 self.engine.set_always_allow(&tool);
                 true
             }
