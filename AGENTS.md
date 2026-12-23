@@ -355,6 +355,7 @@ impl Tool for MyTool {
 ### Permissions
 - `PermissionEngine` decide Allow/Ask/Deny por tool + path (fora do CWD → Ask)
 - Tools mutáveis pedem confirmação no CLI (y/n/always)
+- `deny` sempre vence; `/permissions set|rm` descarta o "always allow" da tool
 
 ### MCP (Model Context Protocol)
 - `McpManager` (`mcp/mod.rs`): `connect_all` paralelo no boot (falha de um

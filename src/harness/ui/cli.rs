@@ -11,29 +11,21 @@ use anyhow::Result;
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
 use std::io::IsTerminal;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub struct CliAsker {
     pub engine: Arc<PermissionEngine>,
-    always: AtomicBool,
 }
 
 impl CliAsker {
     pub fn new(engine: Arc<PermissionEngine>) -> Self {
-        Self {
-            engine,
-            always: AtomicBool::new(false),
-        }
+        Self { engine }
     }
 }
 
 #[async_trait::async_trait]
 impl PermissionAsker for CliAsker {
     async fn ask(&self, request: PermissionAskInput) -> bool {
-        if self.always.load(Ordering::Relaxed) {
-            return true;
-        }
         eprint!("\n[permission] {} ", request.tool);
         if let Some(p) = &request.path {
             eprint!("(path: {}) ", p);
@@ -43,7 +35,7 @@ impl PermissionAsker for CliAsker {
         match answer.as_str() {
             "y" | "yes" | "" => true,
             "a" | "always" => {
-                self.always.store(true, Ordering::Relaxed);
+                // The engine remembers it for this tool only.
                 self.engine.set_always_allow(&request.tool);
                 true
             }
