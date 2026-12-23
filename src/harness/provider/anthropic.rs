@@ -135,6 +135,32 @@ fn image_block_or_fallback(path: &str) -> Value {
     }
 }
 
+/// The Messages API requires `max_tokens`, so requests that do not set it use
+/// the model's own output limit: thinking counts towards it, and a low cap cuts
+/// large `write` calls in the middle of their JSON. Only generated tokens are
+/// billed. Limits from the models overview page of the Claude API docs.
+fn default_max_tokens(model: &str) -> usize {
+    let model = model.to_ascii_lowercase();
+    let is = |family: &str| {
+        // `claude-opus-4` and `claude-opus-4-20250514`, but not `claude-opus-4-6`.
+        model
+            .split_once(family)
+            .is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with("-20"))
+    };
+    if model.contains("minimax") {
+        // No official limit; third-party listings agree on at least 128k.
+        32_000
+    } else if !model.contains("claude-") || model.contains("claude-3") {
+        4_096
+    } else if is("opus-4") || is("opus-4-0") || is("opus-4-1") {
+        32_000
+    } else if is("sonnet-4") || is("sonnet-4-0") || model.contains("-4-5") {
+        64_000
+    } else {
+        128_000
+    }
+}
+
 fn build_request_body(
     req: &LlmRequest,
     stream: bool,
@@ -151,12 +177,9 @@ fn build_request_body(
     } else {
         json!({"type": "ephemeral"})
     };
-    // The Anthropic Messages API requires max_tokens; we cannot omit it, so
-    // fall back to a conservative default when the request doesn't set one.
-    const DEFAULT_MAX_TOKENS: usize = 4096;
     let mut body = json!({
         "model": req.model,
-        "max_tokens": req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+        "max_tokens": req.max_tokens.unwrap_or_else(|| default_max_tokens(&req.model)),
         "stream": stream,
         "messages": to_anthropic_messages(&req.messages[..]),
     });
@@ -473,6 +496,23 @@ impl Provider for AnthropicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_default_max_tokens_follows_the_model() {
+        for (model, limit) in [
+            ("claude-opus-5-5", 128_000),
+            ("claude-haiku-5-5", 128_000),
+            ("claude-sonnet-4-6", 128_000),
+            ("claude-haiku-4-5-20251001", 64_000),
+            ("claude-sonnet-4-20250514", 64_000),
+            ("claude-opus-4-1-20250805", 32_000),
+            ("claude-3-haiku-20240307", 4_096),
+            ("minimax-m2.7", 32_000),
+            ("other-model", 4_096),
+        ] {
+            assert_eq!(default_max_tokens(model), limit, "{model}");
+        }
+    }
     use base64::Engine as _;
 
     #[test]
