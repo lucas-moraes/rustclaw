@@ -31,16 +31,32 @@ impl PermissionAsker for CliAsker {
             eprint!("(path: {}) ", p);
         }
         eprint!("{}\n  allow? [y]es/[n]o/[a]lways: ", request.args_summary);
-        let answer = blocking_read_line().unwrap_or_default().to_lowercase();
-        match answer.as_str() {
-            "y" | "yes" | "" => true,
-            "a" | "always" => {
+        match parse_permission_answer(blocking_read_line()) {
+            PermissionAnswer::Once => true,
+            PermissionAnswer::Always => {
                 // The engine remembers it for this tool only.
                 self.engine.set_always_allow(&request.tool);
                 true
             }
-            _ => false,
+            PermissionAnswer::Deny => false,
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PermissionAnswer {
+    Once,
+    Always,
+    Deny,
+}
+
+/// `None` means stdin ended or could not be read: nobody answered, so it
+/// denies. An empty line is the user pressing Enter, which approves.
+fn parse_permission_answer(line: Option<String>) -> PermissionAnswer {
+    match line.map(|l| l.to_lowercase()).as_deref() {
+        Some("" | "y" | "yes") => PermissionAnswer::Once,
+        Some("a" | "always") => PermissionAnswer::Always,
+        _ => PermissionAnswer::Deny,
     }
 }
 
@@ -396,4 +412,20 @@ pub async fn run(config: crate::config::RuntimeConfig, cwd: std::path::PathBuf) 
 
 fn data_db_path() -> std::path::PathBuf {
     crate::harness::paths::harness_db()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_end_of_input_denies_permission() {
+        let parse = |s: &str| parse_permission_answer(Some(s.to_string()));
+        assert_eq!(parse_permission_answer(None), PermissionAnswer::Deny);
+        assert_eq!(parse(""), PermissionAnswer::Once);
+        assert_eq!(parse("Y"), PermissionAnswer::Once);
+        assert_eq!(parse("always"), PermissionAnswer::Always);
+        assert_eq!(parse("n"), PermissionAnswer::Deny);
+        assert_eq!(parse("what?"), PermissionAnswer::Deny);
+    }
 }
