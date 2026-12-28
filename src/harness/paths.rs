@@ -86,6 +86,8 @@ mod tests {
 
     #[test]
     fn test_all_paths_share_base_dir() {
+        // Another test sets RUSTCLAW_HOME while holding this lock.
+        let _env = crate::harness::testenv::lock();
         let dir = base_dir();
         assert_eq!(auth_json(), dir.join("auth.json"));
         assert_eq!(config_json(), dir.join("config.json"));
