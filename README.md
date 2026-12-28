@@ -54,7 +54,7 @@ The installer downloads the latest release, validates the SHA-256, copies it to 
 and adjusts PATH if needed. Specific version:
 
 ```bash
-curl -fsSL .../install.sh | RUSTCLAW_VERSION=v1.5.1 bash
+curl -fsSL .../install.sh | RUSTCLAW_VERSION=v1.5.2 bash
 ```
 
 Install from source (development):
