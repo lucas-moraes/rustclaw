@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "rustclaw",
     about = "RustClaw - Coding agent harness (OpenCode/Claude Code style)",
-    version = "1.3.0"
+    version = "1.5.1"
 )]
 struct Args {
     #[command(subcommand)]
